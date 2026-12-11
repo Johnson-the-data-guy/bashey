@@ -7,7 +7,10 @@ Guarantees:
   email_alerts row (pending/retry -> sending) in its own committed transaction; only the job
   that wins the claim calls Brevo. UNIQUE (kind, event_id, user_id) backs this up.
 - Retry with backoff only when we KNOW Brevo did not accept the email: connection refused,
-  429 or 5xx. The job marks the row 'retry' and raises, and RQ re-runs it (jobs.EMAIL_RETRY).
+  429, 5xx, or any other rejection (4xx, raised as BrevoRejectedError). The job marks the row
+  'retry' and raises, so RQ marks the job failed and re-runs it (jobs.EMAIL_RETRY). Once the
+  retries run out the row stays 'retry' with the last error, and the job is in RQ's failed
+  registry.
   A timeout after the request was sent is ambiguous (Brevo may have sent it), so the row is
   marked 'unknown' and NOT retried: a missed alert is better than a duplicate.
 - Without BREVO_API_KEY the email is not sent: we log kind, masked address, subject and size.
@@ -59,6 +62,11 @@ _env = Environment(
 
 class RetryableEmailError(RuntimeError):
     """Raised so RQ schedules another attempt."""
+
+
+class BrevoRejectedError(RuntimeError):
+    """Brevo refused the email (4xx other than 429), e.g. a bad API key or unverified sender.
+    Nothing was sent, so it's safe to retry; send_alert re-raises it so RQ does."""
 
 
 def mask_email(addr: str) -> str:
@@ -235,11 +243,23 @@ def _send_brevo(
     if resp.status_code == 429 or resp.status_code >= 500:
         raise RetryableEmailError(f"Brevo returned {resp.status_code}")
     if resp.status_code not in (200, 201, 202):
-        raise RuntimeError(f"Brevo rejected the email ({resp.status_code})")
+        raise BrevoRejectedError(
+            f"Brevo rejected the email ({resp.status_code}{_brevo_code(resp)})"
+        )
     try:
         return str(resp.json().get("messageId", ""))
     except ValueError:
         return ""
+
+
+def _brevo_code(resp: httpx.Response) -> str:
+    """Brevo's short error code (e.g. "unauthorized"), never its free-text message, which can
+    echo the recipient address."""
+    try:
+        code = resp.json().get("code")
+    except (ValueError, AttributeError):
+        return ""
+    return f", {code}" if isinstance(code, str) and code.isidentifier() else ""
 
 
 def send_alert(kind: str, event_id: str, user_id: str, database_url: str | None = None) -> str:
@@ -288,6 +308,7 @@ def send_alert(kind: str, event_id: str, user_id: str, database_url: str | None 
     api_key = os.environ.get("BREVO_API_KEY", "").strip()
     html, text = render(email, base_url)
     message_id, error, retry = None, None, False
+    reraise: BaseException | None = None
     if not api_key:
         status = "logged"
         log.info(
@@ -315,6 +336,9 @@ def send_alert(kind: str, event_id: str, user_id: str, database_url: str | None 
             status = "sent"
         except RetryableEmailError as exc:
             status, error, retry = "retry", str(exc), True
+        except BrevoRejectedError as exc:
+            # Record first so the next attempt can claim the row, then raise the real error.
+            status, error, reraise = "retry", str(exc), exc
         except TimeoutError as exc:
             status, error = "unknown", str(exc)
         except Exception as exc:
@@ -335,6 +359,8 @@ def send_alert(kind: str, event_id: str, user_id: str, database_url: str | None 
         db.commit()
 
     log.info("alert %s", status, extra={**meta, "status": status, "error": error})
+    if reraise is not None:
+        raise reraise  # RQ marks the job failed and schedules the next attempt with backoff
     if retry:
         raise RetryableEmailError(error)  # RQ schedules the next attempt with backoff
     return status

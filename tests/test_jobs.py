@@ -30,6 +30,8 @@ class FakeBrevo:
         r = self.responses.pop(0) if self.responses else 201
         if isinstance(r, Exception):
             raise r
+        if isinstance(r, httpx.Response):
+            return r
         return httpx.Response(
             r, json={"messageId": f"<m{len(self.sent)}@brevo>"} if r == 201 else {}
         )
@@ -181,11 +183,24 @@ def test_retries_on_5xx_then_succeeds(settings, db, pair, brevo):
     assert alert(db, "transfer", t.id, ua.id).attempts == 3 and len(brevo.sent) == 3
 
 
-def test_ambiguous_timeout_and_rejection_not_retried(settings, db, pair, brevo):
-    ua, _, ub, _, t = pair
-    brevo.responses = [httpx.ReadTimeout("slow"), 400]
+def test_ambiguous_timeout_not_retried(settings, db, pair, brevo):
+    ua, *_, t = pair
+    brevo.responses = [httpx.ReadTimeout("slow")]
     assert run("transfer", t.id, ua.id, settings) == "unknown"
     assert run("transfer", t.id, ua.id, settings) == "unknown"
-    assert run("transfer", t.id, ub.id, settings) == "failed"
-    assert run("transfer", t.id, ub.id, settings) == "failed"
-    assert len(brevo.sent) == 2  # never risk a duplicate
+    assert len(brevo.sent) == 1  # Brevo may have sent it: never risk a duplicate
+
+
+@pytest.mark.parametrize("status_code", [400, 401])
+def test_brevo_rejection_raises_so_rq_retries(settings, db, pair, brevo, status_code):
+    ua, *_, t = pair
+    brevo.responses = [httpx.Response(status_code, json={"code": "unauthorized", "message": "x"})]
+    # The job raises (RQ marks it failed and schedules a retry) instead of swallowing it.
+    with pytest.raises(emails.BrevoRejectedError, match=f"rejected the email \\({status_code}"):
+        run("transfer", t.id, ua.id, settings)
+    row = alert(db, "transfer", t.id, ua.id)
+    assert row.status == "retry" and row.attempts == 1 and "unauthorized" in row.last_error
+    # The retry can claim the row again and, once Brevo accepts, sends exactly one email.
+    assert run("transfer", t.id, ua.id, settings) == "sent"
+    assert run("transfer", t.id, ua.id, settings) == "sent"
+    assert alert(db, "transfer", t.id, ua.id).attempts == 2 and len(brevo.sent) == 2

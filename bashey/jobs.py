@@ -14,7 +14,7 @@ from functools import lru_cache
 
 log = logging.getLogger("bashey.jobs")
 QUEUE_NAME = "alerts"
-EMAIL_RETRY = dict(max=4, interval=[10, 60, 300, 900])  # Brevo 429/5xx/unreachable
+EMAIL_RETRY = dict(max=4, interval=[10, 60, 300, 900])  # Brevo unreachable, 429, 5xx or 4xx
 
 Alert = tuple[str, uuid.UUID, uuid.UUID]  # (kind, event_id, user_id)
 
