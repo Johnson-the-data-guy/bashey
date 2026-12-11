@@ -53,6 +53,7 @@ class TransferResult:
 
 # --------------------------------------------------------------------------- helpers
 
+
 def new_reference(kind: str) -> str:
     """BSH-T-20261211-3F9A1C7D2B0E (kind T=transfer, F=funding)."""
     day = datetime.now(LAGOS).strftime("%Y%m%d")
@@ -92,8 +93,10 @@ def _find_transfer(db: Session, sender_id: uuid.UUID, key: str) -> Transfer | No
 
 # --------------------------------------------------------------------------- accounts
 
-def get_or_create_user(db: Session, *, google_sub: str, email: str, name: str,
-                       avatar_url: str | None) -> User:
+
+def get_or_create_user(
+    db: Session, *, google_sub: str, email: str, name: str, avatar_url: str | None
+) -> User:
     """Upsert the Google user; create their account (random 10-digit number) on first login."""
     try:
         user = db.scalar(select(User).where(User.google_sub == google_sub))
@@ -150,6 +153,7 @@ def settlement_account(db: Session) -> Account:
 
 # --------------------------------------------------------------------------- transfers
 
+
 def make_transfer(
     db: Session,
     *,
@@ -203,12 +207,26 @@ def make_transfer(
         db.flush()
         sender.balance_kobo -= amount_kobo
         recipient.balance_kobo += amount_kobo
-        db.add_all([
-            LedgerEntry(account_id=sender.id, direction="debit", amount_kobo=amount_kobo,
-                        counterparty_account_id=recipient.id, transfer_id=transfer.id, note=note),
-            LedgerEntry(account_id=recipient.id, direction="credit", amount_kobo=amount_kobo,
-                        counterparty_account_id=sender.id, transfer_id=transfer.id, note=note),
-        ])
+        db.add_all(
+            [
+                LedgerEntry(
+                    account_id=sender.id,
+                    direction="debit",
+                    amount_kobo=amount_kobo,
+                    counterparty_account_id=recipient.id,
+                    transfer_id=transfer.id,
+                    note=note,
+                ),
+                LedgerEntry(
+                    account_id=recipient.id,
+                    direction="credit",
+                    amount_kobo=amount_kobo,
+                    counterparty_account_id=sender.id,
+                    transfer_id=transfer.id,
+                    note=note,
+                ),
+            ]
+        )
         db.commit()
         return TransferResult(transfer, created=True)
     except IntegrityError:
@@ -226,7 +244,10 @@ def make_transfer(
 
 # --------------------------------------------------------------------------- funding
 
-def create_funding(db: Session, *, account_id: uuid.UUID, amount_kobo: int, provider: str) -> Funding:
+
+def create_funding(
+    db: Session, *, account_id: uuid.UUID, amount_kobo: int, provider: str
+) -> Funding:
     funding = Funding(
         reference=new_reference("F"),
         account_id=account_id,
@@ -271,14 +292,26 @@ def credit_funding(db: Session, *, reference: str, amount_kobo: int, currency: s
         settlement, account = locked[settlement.id], locked[funding.account_id]
         settlement.balance_kobo -= funding.amount_kobo
         account.balance_kobo += funding.amount_kobo
-        db.add_all([
-            LedgerEntry(account_id=settlement.id, direction="debit",
-                        amount_kobo=funding.amount_kobo, counterparty_account_id=account.id,
-                        funding_id=funding.id, note="Wallet funding"),
-            LedgerEntry(account_id=account.id, direction="credit",
-                        amount_kobo=funding.amount_kobo, counterparty_account_id=settlement.id,
-                        funding_id=funding.id, note="Wallet funding"),
-        ])
+        db.add_all(
+            [
+                LedgerEntry(
+                    account_id=settlement.id,
+                    direction="debit",
+                    amount_kobo=funding.amount_kobo,
+                    counterparty_account_id=account.id,
+                    funding_id=funding.id,
+                    note="Wallet funding",
+                ),
+                LedgerEntry(
+                    account_id=account.id,
+                    direction="credit",
+                    amount_kobo=funding.amount_kobo,
+                    counterparty_account_id=settlement.id,
+                    funding_id=funding.id,
+                    note="Wallet funding",
+                ),
+            ]
+        )
         funding.status = "success"
         funding.credited_at = datetime.now(UTC)
         db.commit()
@@ -289,6 +322,7 @@ def credit_funding(db: Session, *, reference: str, amount_kobo: int, currency: s
 
 
 # --------------------------------------------------------------------------- read models
+
 
 @dataclass
 class ActivityRow:
@@ -306,8 +340,9 @@ class ActivityRow:
 ACTIVITY_FILTERS = ("all", "transfers", "deposits")
 
 
-def activity(db: Session, account_id: uuid.UUID, *, limit: int = 50, offset: int = 0,
-             kind: str = "all") -> list[ActivityRow]:
+def activity(
+    db: Session, account_id: uuid.UUID, *, limit: int = 50, offset: int = 0, kind: str = "all"
+) -> list[ActivityRow]:
     cp = aliased(Account)
     stmt = (
         select(
@@ -336,17 +371,19 @@ def activity(db: Session, account_id: uuid.UUID, *, limit: int = 50, offset: int
     out = []
     for r in db.execute(stmt):
         is_funding = r.funding_id is not None
-        out.append(ActivityRow(
-            direction=r.direction,
-            amount_kobo=r.amount_kobo,
-            counterparty="Wallet funding" if is_funding else r.display_name,
-            counterparty_account="" if is_funding else r.account_number,
-            note="" if is_funding else r.note,
-            reference=r.reference,
-            kind="funding" if is_funding else "transfer",
-            created_at=r.created_at,
-            simulated=r.provider == "simulated",
-        ))
+        out.append(
+            ActivityRow(
+                direction=r.direction,
+                amount_kobo=r.amount_kobo,
+                counterparty="Wallet funding" if is_funding else r.display_name,
+                counterparty_account="" if is_funding else r.account_number,
+                note="" if is_funding else r.note,
+                reference=r.reference,
+                kind="funding" if is_funding else "transfer",
+                created_at=r.created_at,
+                simulated=r.provider == "simulated",
+            )
+        )
     return out
 
 
@@ -357,30 +394,63 @@ def month_totals(db: Session, account_id: uuid.UUID) -> tuple[int, int]:
     end = (start + timedelta(days=32)).replace(day=1)
     row = db.execute(
         select(
-            func.coalesce(func.sum(case((LedgerEntry.direction == "credit", LedgerEntry.amount_kobo), else_=0)), 0),
-            func.coalesce(func.sum(case((LedgerEntry.direction == "debit", LedgerEntry.amount_kobo), else_=0)), 0),
-        ).where(and_(LedgerEntry.account_id == account_id,
-                     LedgerEntry.created_at >= start, LedgerEntry.created_at < end))
+            func.coalesce(
+                func.sum(
+                    case((LedgerEntry.direction == "credit", LedgerEntry.amount_kobo), else_=0)
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(
+                    case((LedgerEntry.direction == "debit", LedgerEntry.amount_kobo), else_=0)
+                ),
+                0,
+            ),
+        ).where(
+            and_(
+                LedgerEntry.account_id == account_id,
+                LedgerEntry.created_at >= start,
+                LedgerEntry.created_at < end,
+            )
+        )
     ).one()
     return int(row[0]), int(row[1])
 
 
 def setup_progress(db: Session, account_id: uuid.UUID) -> dict[str, bool]:
-    funded = db.scalar(
-        select(func.count()).select_from(Funding)
-        .where(Funding.account_id == account_id, Funding.status == "success")
-    ) or 0
-    sent = db.scalar(
-        select(func.count()).select_from(Transfer).where(Transfer.sender_account_id == account_id)
-    ) or 0
+    funded = (
+        db.scalar(
+            select(func.count())
+            .select_from(Funding)
+            .where(Funding.account_id == account_id, Funding.status == "success")
+        )
+        or 0
+    )
+    sent = (
+        db.scalar(
+            select(func.count())
+            .select_from(Transfer)
+            .where(Transfer.sender_account_id == account_id)
+        )
+        or 0
+    )
     return {"created": True, "funded": funded > 0, "sent": sent > 0}
 
 
 def ledger_sum(db: Session, account_id: uuid.UUID) -> int:
     """Balance recomputed from the ledger alone. Tests assert it equals accounts.balance_kobo."""
-    return int(db.scalar(
-        select(func.coalesce(func.sum(case(
-            (LedgerEntry.direction == "credit", LedgerEntry.amount_kobo),
-            else_=-LedgerEntry.amount_kobo,
-        )), 0)).where(LedgerEntry.account_id == account_id)
-    ))
+    return int(
+        db.scalar(
+            select(
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (LedgerEntry.direction == "credit", LedgerEntry.amount_kobo),
+                            else_=-LedgerEntry.amount_kobo,
+                        )
+                    ),
+                    0,
+                )
+            ).where(LedgerEntry.account_id == account_id)
+        )
+    )

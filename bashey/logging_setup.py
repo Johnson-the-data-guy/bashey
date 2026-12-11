@@ -13,8 +13,22 @@ request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 # Extra fields we allow through to the JSON line. Anything else passed in `extra` is dropped,
 # so a careless log call can't leak a header dict or token.
 _ALLOWED_EXTRAS = (
-    "path", "method", "status", "duration_ms", "client_ip", "event", "reference",
-    "transfer_id", "funding_id", "release", "job", "error", "kind", "to", "subject", "bytes",
+    "path",
+    "method",
+    "status",
+    "duration_ms",
+    "client_ip",
+    "event",
+    "reference",
+    "transfer_id",
+    "funding_id",
+    "release",
+    "job",
+    "error",
+    "kind",
+    "to",
+    "subject",
+    "bytes",
 )
 
 

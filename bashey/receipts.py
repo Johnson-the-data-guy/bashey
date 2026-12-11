@@ -84,10 +84,14 @@ def for_transfer(db: Session, transfer: Transfer) -> Receipt:
     sender = db.get(Account, transfer.sender_account_id)
     recipient = db.get(Account, transfer.recipient_account_id)
     return Receipt(
-        kind="transfer", reference=transfer.reference, amount_kobo=transfer.amount_kobo,
+        kind="transfer",
+        reference=transfer.reference,
+        amount_kobo=transfer.amount_kobo,
         created_at=transfer.created_at,
-        from_name=sender.display_name, from_account=mask_account(sender.account_number),
-        to_name=recipient.display_name, to_account=mask_account(recipient.account_number),
+        from_name=sender.display_name,
+        from_account=mask_account(sender.account_number),
+        to_name=recipient.display_name,
+        to_account=mask_account(recipient.account_number),
         note=transfer.note,
     )
 
@@ -96,11 +100,16 @@ def for_funding(db: Session, funding: Funding) -> Receipt:
     account = db.get(Account, funding.account_id)
     simulated = funding.provider == "simulated"
     return Receipt(
-        kind="deposit", reference=funding.reference, amount_kobo=funding.amount_kobo,
+        kind="deposit",
+        reference=funding.reference,
+        amount_kobo=funding.amount_kobo,
         created_at=funding.credited_at or funding.created_at,
-        from_name="Simulated funding" if simulated else "Paystack funding", from_account="",
-        to_name=account.display_name, to_account=mask_account(account.account_number),
-        note="", simulated=simulated,
+        from_name="Simulated funding" if simulated else "Paystack funding",
+        from_account="",
+        to_name=account.display_name,
+        to_account=mask_account(account.account_number),
+        note="",
+        simulated=simulated,
     )
 
 
@@ -108,16 +117,24 @@ def load(db: Session, reference: str, account_id: uuid.UUID) -> Receipt | None:
     """The receipt for `reference`, only if `account_id` is a party to it."""
     if not reference or len(reference) > 100:
         return None
-    transfer = db.scalar(select(Transfer).where(
-        Transfer.reference == reference,
-        or_(Transfer.sender_account_id == account_id, Transfer.recipient_account_id == account_id),
-    ))
+    transfer = db.scalar(
+        select(Transfer).where(
+            Transfer.reference == reference,
+            or_(
+                Transfer.sender_account_id == account_id,
+                Transfer.recipient_account_id == account_id,
+            ),
+        )
+    )
     if transfer is not None:
         return for_transfer(db, transfer)
-    funding = db.scalar(select(Funding).where(
-        Funding.reference == reference, Funding.account_id == account_id,
-        Funding.status == "success",
-    ))
+    funding = db.scalar(
+        select(Funding).where(
+            Funding.reference == reference,
+            Funding.account_id == account_id,
+            Funding.status == "success",
+        )
+    )
     if funding is not None:
         return for_funding(db, funding)
     return None

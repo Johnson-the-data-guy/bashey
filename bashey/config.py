@@ -32,7 +32,7 @@ def normalise_db_url(url: str) -> str:
     """Accept plain postgres:// URLs and point SQLAlchemy at the psycopg 3 driver."""
     for prefix in ("postgres://", "postgresql://"):
         if url.startswith(prefix):
-            return "postgresql+psycopg://" + url[len(prefix):]
+            return "postgresql+psycopg://" + url[len(prefix) :]
     return url
 
 
@@ -116,8 +116,11 @@ def load_settings() -> Settings:
         print("[bashey] web cannot start: PORT must be an integer", file=sys.stderr, flush=True)
         raise ConfigError("PORT must be an integer") from exc
     if len(env["SECRET_KEY"]) < 32:
-        print("[bashey] web cannot start: SECRET_KEY must be at least 32 characters",
-              file=sys.stderr, flush=True)
+        print(
+            "[bashey] web cannot start: SECRET_KEY must be at least 32 characters",
+            file=sys.stderr,
+            flush=True,
+        )
         raise ConfigError("SECRET_KEY too short")
     return Settings(
         database_url=normalise_db_url(env["DATABASE_URL"].strip()),

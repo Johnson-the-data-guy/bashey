@@ -37,8 +37,11 @@ def _register_fonts() -> None:
     with _lock:
         if _ready:
             return
-        for name, file in (("Inter", "Inter-Regular.ttf"), ("Inter-SemiBold", "Inter-SemiBold.ttf"),
-                           ("Inter-Bold", "Inter-Bold.ttf")):
+        for name, file in (
+            ("Inter", "Inter-Regular.ttf"),
+            ("Inter-SemiBold", "Inter-SemiBold.ttf"),
+            ("Inter-Bold", "Inter-Bold.ttf"),
+        ):
             pdfmetrics.registerFont(TTFont(name, str(FONT_DIR / file)))
         _ready = True
 

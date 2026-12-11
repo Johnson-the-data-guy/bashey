@@ -29,8 +29,9 @@ def _hash(settings: Settings, token: str) -> str:
     return hmac.new(settings.secret_key.encode(), token.encode(), hashlib.sha256).hexdigest()
 
 
-def create(db: Session, settings: Settings, *, user_id: uuid.UUID | None,
-           data: dict | None = None) -> tuple[str, WebSession]:
+def create(
+    db: Session, settings: Settings, *, user_id: uuid.UUID | None, data: dict | None = None
+) -> tuple[str, WebSession]:
     token = secrets.token_urlsafe(32)
     ttl = LOGIN_TTL if user_id else PRE_LOGIN_TTL
     row = WebSession(
@@ -78,8 +79,9 @@ def set_cookie(response: Response, settings: Settings, token: str, *, login: boo
 
 
 def clear_cookie(response: Response, settings: Settings) -> None:
-    response.delete_cookie(COOKIE_NAME, path="/", secure=settings.secure_cookies,
-                           httponly=True, samesite="lax")
+    response.delete_cookie(
+        COOKIE_NAME, path="/", secure=settings.secure_cookies, httponly=True, samesite="lax"
+    )
 
 
 def csrf_ok(row: WebSession | None, submitted: str | None) -> bool:

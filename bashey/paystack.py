@@ -23,15 +23,21 @@ def _headers(secret: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {secret}", "Content-Type": "application/json"}
 
 
-def initialize(secret: str, *, email: str, amount_kobo: int, reference: str,
-               callback_url: str) -> str:
+def initialize(
+    secret: str, *, email: str, amount_kobo: int, reference: str, callback_url: str
+) -> str:
     """Start a transaction; returns the checkout URL to redirect the user to."""
     try:
         resp = httpx.post(
             f"{API}/transaction/initialize",
             headers=_headers(secret),
-            json={"email": email, "amount": amount_kobo, "reference": reference,
-                  "currency": "NGN", "callback_url": callback_url},
+            json={
+                "email": email,
+                "amount": amount_kobo,
+                "reference": reference,
+                "currency": "NGN",
+                "callback_url": callback_url,
+            },
             timeout=TIMEOUT,
         )
         body = resp.json()
@@ -45,8 +51,9 @@ def initialize(secret: str, *, email: str, amount_kobo: int, reference: str,
 def verify(secret: str, reference: str) -> str | None:
     """Returns Paystack's status for the reference ('success', 'abandoned', ...) or None."""
     try:
-        resp = httpx.get(f"{API}/transaction/verify/{reference}", headers=_headers(secret),
-                         timeout=TIMEOUT)
+        resp = httpx.get(
+            f"{API}/transaction/verify/{reference}", headers=_headers(secret), timeout=TIMEOUT
+        )
         body = resp.json()
     except (httpx.HTTPError, ValueError):
         return None

@@ -30,7 +30,9 @@ class FakeBrevo:
         r = self.responses.pop(0) if self.responses else 201
         if isinstance(r, Exception):
             raise r
-        return httpx.Response(r, json={"messageId": f"<m{len(self.sent)}@brevo>"} if r == 201 else {})
+        return httpx.Response(
+            r, json={"messageId": f"<m{len(self.sent)}@brevo>"} if r == 201 else {}
+        )
 
     def to(self):
         return sorted(m["to"][0]["email"] for m in self.sent)
@@ -50,15 +52,24 @@ def brevo(monkeypatch):
 def pair(db, make_user):
     ua, a = make_user("Johnson Ade", balance_kobo=1_000_000)
     ub, b = make_user("Ada Obi")
-    t = ledger.make_transfer(db, sender_account_id=a.id, recipient_account_number=b.account_number,
-                             amount_kobo=500_000, note="rent", idempotency_key="k" * 16).transfer
+    t = ledger.make_transfer(
+        db,
+        sender_account_id=a.id,
+        recipient_account_number=b.account_number,
+        amount_kobo=500_000,
+        note="rent",
+        idempotency_key="k" * 16,
+    ).transfer
     return ua, a, ub, b, t
 
 
 def alert(db, kind, event_id, user_id):
     db.expire_all()
-    return db.scalar(select(EmailAlert).where(EmailAlert.kind == kind, EmailAlert.event_id == event_id,
-                                              EmailAlert.user_id == user_id))
+    return db.scalar(
+        select(EmailAlert).where(
+            EmailAlert.kind == kind, EmailAlert.event_id == event_id, EmailAlert.user_id == user_id
+        )
+    )
 
 
 def run(kind, event_id, user_id, settings):
@@ -109,8 +120,16 @@ def test_alert_refused_for_someone_not_on_the_event(settings, db, pair, make_use
 
 
 def test_login_sends_exactly_one_signin_alert(app, db, brevo, monkeypatch):
-    monkeypatch.setattr(google_oauth, "finish", lambda settings, code, code_verifier: {
-        "sub": "g-555", "email": "tolu@example.com", "email_verified": True, "name": "Tolu Bello"})
+    monkeypatch.setattr(
+        google_oauth,
+        "finish",
+        lambda settings, code, code_verifier: {
+            "sub": "g-555",
+            "email": "tolu@example.com",
+            "email_verified": True,
+            "name": "Tolu Bello",
+        },
+    )
     ua = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) Safari/604.1"}
     with TestClient(app, follow_redirects=False, headers=ua) as client:
         start = client.get("/auth/google/login")
@@ -122,8 +141,10 @@ def test_login_sends_exactly_one_signin_alert(app, db, brevo, monkeypatch):
     assert "Safari on iPhone" in msg["textContent"]
     acct = ledger.account_for_user(db, db.scalar(select(LoginEvent)).user_id)
     subject = f"Bashey support · account ****{acct.account_number[-4:]}"
-    assert f"If this wasn't you, contact support: support@example.com (subject: {subject})" \
+    assert (
+        f"If this wasn't you, contact support: support@example.com (subject: {subject})"
         in msg["textContent"]
+    )
     links = [unquote(h) for h in re.findall(r'href="(mailto:[^"]+)"', msg["htmlContent"])]
     assert links == [f"mailto:support@example.com?subject={subject}"]
     assert acct.account_number not in msg["htmlContent"] + msg["textContent"]
