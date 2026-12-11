@@ -37,8 +37,8 @@
     <div class="flex justify-between gap-4"><dt class="muted">Fee</dt><dd class="font-medium">₦0.00</dd></div>
   </dl>
   <div class="mt-6 grid grid-cols-2 gap-3">
-    <a href="/receipts/{{ row.reference }}" class="btn-ghost">View receipt</a>
-    <a href="/receipts/{{ row.reference }}.pdf" class="btn-primary"><i data-lucide="download" class="h-4 w-4"></i>Download PDF</a>
+    <a href="/receipts/{{ row.reference }}" class="btn-ghost whitespace-nowrap px-3 text-sm">View receipt</a>
+    <a href="/receipts/{{ row.reference }}.pdf" class="btn-primary whitespace-nowrap px-3 text-sm"><i data-lucide="download" class="h-4 w-4 shrink-0"></i>Download PDF</a>
   </div>
 </template>
 {%- endmacro %}

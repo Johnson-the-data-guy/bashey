@@ -158,9 +158,9 @@ POST /send/confirm ──▶ Postgres COMMIT ──▶ RPUSH to Redis "alerts" (
 ```
 
 1. **Enqueue.** After the transfer commits, the web process enqueues two jobs on the Redis
-   queue `alerts`, one per person: `send_alert("transfer", <transfer id>, <user id>)`. Each has a
-   fixed job id, so a double enqueue doesn't add a second job. Then it redirects the browser
-   straight away.
+   queue `alerts`, one per person: `send_alert("transfer", <transfer id>, <user id>)`. Then it
+   redirects the browser straight away. RQ will run a job again if it's enqueued twice or
+   retried; that's safe because of the claim in step 2.
 2. **Claim.** The worker (`python -m bashey.worker`) picks a job up and inserts the
    `email_alerts` row if it's missing. It then *claims* the row
    (`pending|retry → sending`) and commits. A job that can't claim the row stops there.

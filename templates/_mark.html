@@ -1,4 +1,5 @@
 {# Cube mark: white-on-black in dark mode, black-on-white in light mode. Never stretched or
-   recoloured; a CSS blend mode lets the square background melt into the page. #}
-<img src="/static/brand/bashey-mark-dark.png?v={{ release }}" alt="Bashey" width="36" height="36" class="logo-dark hidden h-9 w-9 dark:block">
-<img src="/static/brand/bashey-mark-light.png?v={{ release }}" alt="Bashey" width="36" height="36" class="logo-light block h-9 w-9 dark:hidden">
+   recoloured. Shown as a rounded app-icon tile: the header's frosted-glass backdrop isolates
+   blend modes, so the image's own square background is made intentional instead. #}
+<img src="/static/brand/bashey-mark-dark.png?v={{ release }}" alt="Bashey" width="36" height="36" class="hidden h-9 w-9 rounded-xl ring-1 ring-white/10 dark:block">
+<img src="/static/brand/bashey-mark-light.png?v={{ release }}" alt="Bashey" width="36" height="36" class="block h-9 w-9 rounded-xl ring-1 ring-black/[0.06] dark:hidden">
