@@ -1,18 +1,46 @@
-{% macro tx_row(row) -%}
-<li class="flex items-center gap-3 py-3.5">
-  <span class="grid h-11 w-11 shrink-0 place-items-center rounded-full {{ 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' if row.direction == 'credit' else 'bg-black/[0.04] text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300' }}">
-    {% if row.kind == 'funding' %}<i data-lucide="plus" class="h-5 w-5"></i>
-    {% elif row.direction == 'credit' %}<i data-lucide="arrow-down-left" class="h-5 w-5"></i>
-    {% else %}<i data-lucide="arrow-up-right" class="h-5 w-5"></i>{% endif %}
-  </span>
-  <div class="min-w-0 flex-1">
-    <p class="truncate text-[15px] font-medium">{{ row.counterparty }}</p>
-    <p class="truncate text-xs muted">{{ row.created_at | when }}{% if row.note %} · {{ row.note }}{% endif %}</p>
-  </div>
-  <p class="shrink-0 text-[15px] font-semibold tabular-nums {{ 'text-emerald-600 dark:text-emerald-400' if row.direction == 'credit' else '' }}">
-    {{ ('+' if row.direction == 'credit' else '−') ~ (row.amount_kobo | naira) }}
-  </p>
+{% macro tx_row(row, time_only=false) -%}
+<li>
+  <a href="/receipts/{{ row.reference }}" data-sheet="sheet-{{ row.reference }}" class="-mx-2 flex items-center gap-3 rounded-2xl px-2 py-3.5 transition hover:bg-black/[0.03] dark:hover:bg-white/[0.04]">
+    <span class="grid h-11 w-11 shrink-0 place-items-center rounded-full {{ 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' if row.direction == 'credit' else 'bg-black/[0.04] text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300' }}">
+      {% if row.kind == 'funding' %}<i data-lucide="plus" class="h-5 w-5"></i>
+      {% elif row.direction == 'credit' %}<i data-lucide="arrow-down-left" class="h-5 w-5"></i>
+      {% else %}<i data-lucide="arrow-up-right" class="h-5 w-5"></i>{% endif %}
+    </span>
+    <div class="min-w-0 flex-1">
+      <p class="truncate text-[15px] font-medium">{{ row.counterparty }}</p>
+      <p class="truncate text-xs muted">{{ (row.created_at | clock) if time_only else (row.created_at | when) }}{% if row.note %} · {{ row.note }}{% endif %}</p>
+    </div>
+    <p class="shrink-0 text-[15px] font-semibold tabular-nums {{ 'text-emerald-600 dark:text-emerald-400' if row.direction == 'credit' else '' }}">
+      {{ ('+' if row.direction == 'credit' else '−') ~ (row.amount_kobo | naira) }}
+    </p>
+  </a>
 </li>
+{%- endmacro %}
+
+{% macro tx_sheet(row) -%}
+{# Content for the transaction summary sheet; app.js copies it into #sheet when a row is tapped. #}
+<template id="sheet-{{ row.reference }}">
+  <p class="text-center text-sm muted">{{ 'Deposit' if row.kind == 'funding' else ('Transfer received' if row.direction == 'credit' else 'Transfer sent') }}</p>
+  <p class="mt-1 text-center font-display text-4xl font-extrabold tabular-nums {{ 'text-emerald-600 dark:text-emerald-400' if row.direction == 'credit' else '' }}">{{ ('+' if row.direction == 'credit' else '−') ~ (row.amount_kobo | naira) }}</p>
+  <div class="mt-3 flex justify-center">
+    <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300"><i data-lucide="circle-check" class="h-3.5 w-3.5"></i>Completed</span>
+  </div>
+  <dl class="mt-6 space-y-3 rounded-2xl bg-black/[0.03] p-4 text-sm dark:bg-white/[0.04]">
+    <div class="flex justify-between gap-4"><dt class="muted">Type</dt><dd class="font-medium">{{ 'Deposit' if row.kind == 'funding' else 'Transfer' }}</dd></div>
+    <div class="flex justify-between gap-4">
+      <dt class="muted">{{ 'From' if row.direction == 'credit' else 'To' }}</dt>
+      <dd class="truncate text-right font-medium">{% if row.kind == 'funding' %}{{ 'Simulated funding' if row.simulated else 'Paystack funding' }}{% else %}{{ row.counterparty }} · {{ row.counterparty_account | mask }}{% endif %}</dd>
+    </div>
+    <div class="flex justify-between gap-4"><dt class="muted">Reference</dt><dd class="truncate font-medium">{{ row.reference }}</dd></div>
+    <div class="flex justify-between gap-4"><dt class="muted">Date and time</dt><dd class="text-right font-medium">{{ row.created_at | lagos }}</dd></div>
+    <div class="flex justify-between gap-4"><dt class="muted">Note</dt><dd class="truncate text-right font-medium">{{ row.note or '—' }}</dd></div>
+    <div class="flex justify-between gap-4"><dt class="muted">Fee</dt><dd class="font-medium">₦0.00</dd></div>
+  </dl>
+  <div class="mt-6 grid grid-cols-2 gap-3">
+    <a href="/receipts/{{ row.reference }}" class="btn-ghost">View receipt</a>
+    <a href="/receipts/{{ row.reference }}.pdf" class="btn-primary"><i data-lucide="download" class="h-4 w-4"></i>Download PDF</a>
+  </div>
+</template>
 {%- endmacro %}
 
 {% macro steps(current) -%}

@@ -26,7 +26,7 @@ os.environ.update({
     "LOG_LEVEL": "WARNING",
     "ENV": "test",
 })
-for var in ("REDIS_URL", "BREVO_API_KEY", "BREVO_SENDER_EMAIL"):
+for var in ("REDIS_URL", "BREVO_API_KEY", "MAIL_FROM"):
     os.environ.pop(var, None)
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -67,7 +67,7 @@ def Session(settings, migrated):
     maker = get_sessionmaker(settings.database_url)
     with maker() as db:
         db.execute(text(
-            "TRUNCATE sessions, email_alerts, receipts, ledger_entries, fundings, transfers"
+            "TRUNCATE sessions, email_alerts, login_events, ledger_entries, fundings, transfers"
         ))
         db.execute(text("DELETE FROM accounts WHERE NOT is_system"))
         db.execute(text("UPDATE accounts SET balance_kobo = 0"))

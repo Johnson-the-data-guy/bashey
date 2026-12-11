@@ -24,6 +24,7 @@
     <div class="flex justify-between gap-4"><span class="muted">Reference</span><span class="truncate font-medium">{{ funding.reference }}</span></div>
   </div>
   <div class="mt-6 grid w-full gap-3">
+    {% if funding.status == 'success' %}<a href="/receipts/{{ funding.reference }}" class="btn-ghost w-full"><i data-lucide="receipt" class="h-4 w-4"></i>View receipt</a>{% endif %}
     <a href="/home" class="btn-primary w-full">Back to home</a>
     {% if not waiting and funding.status != 'success' %}<a href="/fund" class="btn-ghost w-full">Try again</a>{% endif %}
   </div>

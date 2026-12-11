@@ -23,14 +23,15 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from . import google_oauth, ledger, paystack
+from . import google_oauth, ledger, paystack, receipts, useragent
 from . import sessions as sess
 from .config import Settings
 from .db import get_sessionmaker, session_scope
-from .jobs import dispatch_after_transfer
+from .jobs import Alert, dispatch_alerts
 from .ledger import LAGOS, TransferError
-from .models import Account, Funding, Transfer, User, WebSession
+from .models import Account, Funding, LoginEvent, Transfer, User, WebSession
 from .money import MAX_AMOUNT_KOBO, AmountError, format_naira, parse_naira
+from .pdf import render_receipt_pdf
 
 log = logging.getLogger("bashey.web")
 ROOT = Path(__file__).resolve().parent.parent
@@ -66,8 +67,19 @@ def first_name(name: str) -> str:
     return (name or "there").split()[0]
 
 
+def day_label(dt: datetime) -> str:
+    local, today = _local(dt).date(), datetime.now(LAGOS).date()
+    if local == today:
+        return "Today"
+    if (today - local).days == 1:
+        return "Yesterday"
+    return f"{local.day} {local:%b}" + ("" if local.year == today.year else f" {local.year}")
+
+
 templates.env.filters.update(naira=format_naira, when=fmt_time, when_full=fmt_full_time,
-                             initials=initials, first_name=first_name)
+                             initials=initials, first_name=first_name,
+                             mask=receipts.mask_account, clock=lambda dt: f"{_local(dt):%H:%M}",
+                             lagos=receipts.lagos_time)
 
 
 # --------------------------------------------------------------------------- request context
@@ -110,6 +122,15 @@ def signed_in(ctx: Ctx = Depends(current)) -> Ctx:
 def check_csrf(ctx: Ctx, token: str | None) -> None:
     if not sess.csrf_ok(ctx.session, token):
         raise HTTPException(403, "This form expired. Go back, refresh the page and try again.")
+
+
+def queue_alerts(settings: Settings, background: BackgroundTasks, alerts: list[Alert]) -> None:
+    """With Redis: enqueue now (fast). Without: send inline after the response is sent."""
+    kwargs = dict(database_url=settings.database_url, redis_url=settings.redis_url)
+    if settings.redis_url:
+        dispatch_alerts(alerts, **kwargs)
+    else:
+        background.add_task(dispatch_alerts, alerts, **kwargs)
 
 
 def render(ctx: Ctx, name: str, status_code: int = 200, **context) -> Response:
@@ -161,8 +182,8 @@ def google_login(ctx: Ctx = Depends(current)):
 
 
 @router.get("/auth/google/callback")
-def google_callback(ctx: Ctx = Depends(current), code: str | None = None,
-                    state: str | None = None, error: str | None = None):
+def google_callback(background: BackgroundTasks, ctx: Ctx = Depends(current),
+                    code: str | None = None, state: str | None = None, error: str | None = None):
     data = ctx.session.data if ctx.session else {}
     expected = data.get("oauth_state")
     if error or not code:
@@ -183,6 +204,11 @@ def google_callback(ctx: Ctx = Depends(current), code: str | None = None,
     # New session id on login (no session fixation); the pre-login session is thrown away.
     sess.destroy(ctx.db, ctx.session)
     token, _ = sess.create(ctx.db, ctx.settings, user_id=user.id)
+    event = LoginEvent(user_id=user.id,
+                       device=useragent.describe(ctx.request.headers.get("user-agent")))
+    ctx.db.add(event)
+    ctx.db.commit()
+    queue_alerts(ctx.settings, background, [("signin", event.id, user.id)])
     response = RedirectResponse("/home", status_code=303)
     sess.set_cookie(response, ctx.settings, token, login=True)
     return response
@@ -218,12 +244,45 @@ PAGE_SIZE = 30
 
 
 @router.get("/activity")
-def activity(ctx: Ctx = Depends(signed_in), page: int = Query(1, ge=1, le=1000)):
+def activity(ctx: Ctx = Depends(signed_in), page: int = Query(1, ge=1, le=1000),
+             type: str = Query("all")):  # noqa: A002 - the query parameter is called "type"
+    kind = type if type in ledger.ACTIVITY_FILTERS else "all"
     rows = ledger.activity(ctx.db, ctx.account.id, limit=PAGE_SIZE + 1,
-                           offset=(page - 1) * PAGE_SIZE)
+                           offset=(page - 1) * PAGE_SIZE, kind=kind)
     ctx.db.commit()
-    return render(ctx, "activity.html", tab="activity", rows=rows[:PAGE_SIZE], page=page,
+    groups: list[tuple[str, list]] = []
+    for row in rows[:PAGE_SIZE]:
+        label = day_label(row.created_at)
+        if not groups or groups[-1][0] != label:
+            groups.append((label, []))
+        groups[-1][1].append(row)
+    return render(ctx, "activity.html", tab="activity", groups=groups, page=page, kind=kind,
                   has_more=len(rows) > PAGE_SIZE)
+
+
+# --------------------------------------------------------------------------- receipts
+
+def _receipt_or_404(ctx: Ctx, reference: str) -> receipts.Receipt:
+    receipt = receipts.load(ctx.db, reference, ctx.account.id)
+    ctx.db.commit()
+    if receipt is None:  # unknown, pending, or someone else's: all look the same
+        raise HTTPException(404, "We couldn't find that receipt.")
+    return receipt
+
+
+@router.get("/receipts/{reference}.pdf")
+def receipt_pdf(reference: str, ctx: Ctx = Depends(signed_in)):
+    receipt = _receipt_or_404(ctx, reference)
+    body = render_receipt_pdf(receipt)  # built fresh each time; nothing touches the disk
+    return Response(body, media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="bashey-receipt-{receipt.reference}.pdf"',
+        "Cache-Control": "private, no-store",
+    })
+
+
+@router.get("/receipts/{reference}")
+def receipt_page(reference: str, ctx: Ctx = Depends(signed_in)):
+    return render(ctx, "receipt.html", tab="activity", receipt=_receipt_or_404(ctx, reference))
 
 
 # --------------------------------------------------------------------------- funding
@@ -264,8 +323,8 @@ def fund_start(ctx: Ctx = Depends(signed_in), csrf_token: str = Form(""),
 
 
 @router.post("/fund/simulate")
-def fund_simulate(ctx: Ctx = Depends(signed_in), csrf_token: str = Form(""),
-                  amount: str = Form("")):
+def fund_simulate(background: BackgroundTasks, ctx: Ctx = Depends(signed_in),
+                  csrf_token: str = Form(""), amount: str = Form("")):
     check_csrf(ctx, csrf_token)
     if ctx.settings.paystack_enabled:
         raise HTTPException(404, "Simulated funding is off while Paystack is configured.")
@@ -275,7 +334,8 @@ def fund_simulate(ctx: Ctx = Depends(signed_in), csrf_token: str = Form(""),
         return _fund_form(ctx, str(exc), amount, 422)
     funding = ledger.create_funding(ctx.db, account_id=ctx.account.id, amount_kobo=kobo,
                                     provider="simulated")
-    ledger.credit_funding(ctx.db, reference=funding.reference, amount_kobo=kobo)
+    if ledger.credit_funding(ctx.db, reference=funding.reference, amount_kobo=kobo) == "credited":
+        queue_alerts(ctx.settings, background, [("deposit", funding.id, ctx.user.id)])
     return RedirectResponse("/fund/callback?" + urlencode({"reference": funding.reference}),
                             status_code=303)
 
@@ -296,7 +356,7 @@ def fund_callback(ctx: Ctx = Depends(signed_in), reference: str = Query("", max_
 
 
 @router.post("/webhooks/paystack", include_in_schema=False)
-async def paystack_webhook(request: Request):
+async def paystack_webhook(request: Request, background: BackgroundTasks):
     settings: Settings = request.app.state.settings
     if not settings.paystack_secret_key:
         raise HTTPException(404, "not found")
@@ -319,13 +379,30 @@ async def paystack_webhook(request: Request):
     if not isinstance(reference, str) or not isinstance(amount, int) or isinstance(amount, bool):
         raise HTTPException(400, "bad payload")
 
-    def _credit() -> str:
+    def _credit() -> tuple[str, list[Alert]]:
         with get_sessionmaker(settings.database_url)() as db:
-            return ledger.credit_funding(db, reference=reference, amount_kobo=amount,
-                                         currency=currency or "")
+            result = ledger.credit_funding(db, reference=reference, amount_kobo=amount,
+                                           currency=currency or "")
+            alerts: list[Alert] = []
+            if result == "credited":
+                row = db.execute(
+                    select(Funding.id, Account.user_id)
+                    .join(Account, Account.id == Funding.account_id)
+                    .where(Funding.reference == reference)
+                ).one()
+                alerts.append(("deposit", row.id, row.user_id))
+            db.commit()
+            return result, alerts
 
-    result = await run_in_threadpool(_credit)
+    result, alerts = await run_in_threadpool(_credit)
     log.info("paystack webhook processed", extra={"reference": reference, "event": result})
+    if alerts:
+        if settings.redis_url:
+            await run_in_threadpool(dispatch_alerts, alerts, database_url=settings.database_url,
+                                    redis_url=settings.redis_url)
+        else:
+            background.add_task(dispatch_alerts, alerts, database_url=settings.database_url,
+                                redis_url=None)
     return {"status": result}
 
 
@@ -413,13 +490,13 @@ def send_confirm(background: BackgroundTasks, ctx: Ctx = Depends(signed_in),
                       amount=amount_text, note=note, error=exc.message, status_code=422)
 
     if result.created:
-        log.info("transfer completed", extra={"reference": result.transfer.reference})
-        kwargs = dict(transfer_id=result.transfer.id, database_url=ctx.settings.database_url,
-                      redis_url=ctx.settings.redis_url)
-        if ctx.settings.redis_url:
-            dispatch_after_transfer(**kwargs)  # quick enqueue, before we answer
-        else:
-            background.add_task(dispatch_after_transfer, **kwargs)  # inline, after the response
+        t = result.transfer
+        log.info("transfer completed", extra={"reference": t.reference})
+        recipient_user = ctx.db.scalar(select(Account.user_id)
+                                       .where(Account.id == t.recipient_account_id))
+        ctx.db.commit()
+        queue_alerts(ctx.settings, background, [("transfer", t.id, ctx.user.id),
+                                                ("transfer", t.id, recipient_user)])
     return RedirectResponse(f"/send/success/{result.transfer.reference}", status_code=303)
 
 

@@ -295,13 +295,19 @@ class ActivityRow:
     direction: str
     amount_kobo: int
     counterparty: str
+    counterparty_account: str  # full number; templates only ever show it masked
     note: str
     reference: str
     kind: str  # transfer | funding
     created_at: datetime
+    simulated: bool = False
 
 
-def activity(db: Session, account_id: uuid.UUID, *, limit: int = 50, offset: int = 0) -> list[ActivityRow]:
+ACTIVITY_FILTERS = ("all", "transfers", "deposits")
+
+
+def activity(db: Session, account_id: uuid.UUID, *, limit: int = 50, offset: int = 0,
+             kind: str = "all") -> list[ActivityRow]:
     cp = aliased(Account)
     stmt = (
         select(
@@ -311,7 +317,8 @@ def activity(db: Session, account_id: uuid.UUID, *, limit: int = 50, offset: int
             LedgerEntry.created_at,
             LedgerEntry.funding_id,
             cp.display_name,
-            cp.is_system,
+            cp.account_number,
+            Funding.provider,
             func.coalesce(Transfer.reference, Funding.reference).label("reference"),
         )
         .join(cp, cp.id == LedgerEntry.counterparty_account_id)
@@ -322,6 +329,10 @@ def activity(db: Session, account_id: uuid.UUID, *, limit: int = 50, offset: int
         .limit(limit)
         .offset(offset)
     )
+    if kind == "transfers":
+        stmt = stmt.where(LedgerEntry.transfer_id.is_not(None))
+    elif kind == "deposits":
+        stmt = stmt.where(LedgerEntry.funding_id.is_not(None))
     out = []
     for r in db.execute(stmt):
         is_funding = r.funding_id is not None
@@ -329,10 +340,12 @@ def activity(db: Session, account_id: uuid.UUID, *, limit: int = 50, offset: int
             direction=r.direction,
             amount_kobo=r.amount_kobo,
             counterparty="Wallet funding" if is_funding else r.display_name,
+            counterparty_account="" if is_funding else r.account_number,
             note="" if is_funding else r.note,
             reference=r.reference,
             kind="funding" if is_funding else "transfer",
             created_at=r.created_at,
+            simulated=r.provider == "simulated",
         ))
     return out
 

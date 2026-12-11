@@ -98,6 +98,38 @@
     check();
   }
 
+  // Transaction summary sheet (activity page). Without JS, rows are plain links to the receipt.
+  var sheet = document.getElementById("sheet");
+  if (sheet) {
+    var body = sheet.querySelector(".sheet-body"), lastFocus = null;
+    var closeSheet = function () {
+      sheet.classList.add("hidden");
+      sheet.classList.remove("open");
+      document.body.style.overflow = "";
+      if (lastFocus) lastFocus.focus();
+    };
+    document.querySelectorAll("[data-sheet]").forEach(function (row) {
+      row.addEventListener("click", function (ev) {
+        var tpl = document.getElementById(row.getAttribute("data-sheet"));
+        if (!tpl || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;  // allow open-in-new-tab
+        ev.preventDefault();
+        lastFocus = row;
+        body.innerHTML = "";
+        body.appendChild(tpl.content.cloneNode(true));
+        sheet.classList.remove("hidden");
+        requestAnimationFrame(function () { sheet.classList.add("open"); });
+        document.body.style.overflow = "hidden";
+        if (window.lucide) window.lucide.createIcons();
+        var close = sheet.querySelector("button[data-sheet-close]");
+        if (close) close.focus();
+      });
+    });
+    sheet.querySelectorAll("[data-sheet-close]").forEach(function (el) { el.addEventListener("click", closeSheet); });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && !sheet.classList.contains("hidden")) closeSheet();
+    });
+  }
+
   // Reveal on scroll
   var items = document.querySelectorAll(".reveal");
   if ("IntersectionObserver" in window) {

@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from bashey import google_oauth, paystack
-from bashey.models import EmailAlert, Receipt, Transfer, User
+from bashey.models import EmailAlert, LoginEvent, Transfer, User
 
 from .conftest import build_app, needs_db
 
@@ -28,7 +28,8 @@ def test_landing_and_login_required(app):
 def test_google_login_creates_user_and_account(app, db, monkeypatch):
     monkeypatch.setattr(google_oauth, "finish", lambda settings, code, code_verifier: {
         "sub": "g-123", "email": "tolu@example.com", "email_verified": True, "name": "Tolu Bello"})
-    with TestClient(app, follow_redirects=False) as client:
+    ua = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36"}
+    with TestClient(app, follow_redirects=False, headers=ua) as client:
         start = client.get("/auth/google/login")
         assert start.status_code == 302 and "accounts.google.com" in start.headers["location"]
         state = re.search(r"state=([^&]+)", start.headers["location"]).group(1)
@@ -43,6 +44,7 @@ def test_google_login_creates_user_and_account(app, db, monkeypatch):
     user = db.scalar(select(User).where(User.google_sub == "g-123"))
     assert user is not None
     assert re.search(r">\d{10}<", home.text)  # account number shown
+    assert db.scalar(select(LoginEvent.device).where(LoginEvent.user_id == user.id)) == "Chrome on Windows"
 
 
 def test_send_flow_and_double_submit(app, db, make_user, login):
@@ -69,10 +71,10 @@ def test_send_flow_and_double_submit(app, db, make_user, login):
     db.refresh(b)
     assert a.balance_kobo == 100_000 - 25_050 and b.balance_kobo == 25_050
     assert db.scalar(select(func.count()).select_from(Transfer)) == 1
-    # Inline jobs (no REDIS_URL): one receipt and one email alert per party, logged not sent.
-    assert db.scalar(select(func.count()).select_from(Receipt)) == 1
+    # Inline jobs (no REDIS_URL, no BREVO_API_KEY): one transfer alert per party, logged.
     alerts = db.scalars(select(EmailAlert)).all()
-    assert sorted((e.role, e.status) for e in alerts) == [("recipient", "logged"), ("sender", "logged")]
+    assert sorted((e.kind, e.user_id, e.status) for e in alerts) == sorted(
+        [("transfer", a.user_id, "logged"), ("transfer", b.user_id, "logged")])
 
 
 def test_send_rejections_through_ui(app, make_user, login):
@@ -162,3 +164,26 @@ def test_simulated_funding_when_paystack_unset(settings, migrated, db, make_user
         assert client.post("/webhooks/paystack", content=b"{}").status_code == 404
     db.refresh(acc)
     assert acc.balance_kobo == 250_000
+    kinds = db.scalars(select(EmailAlert.kind).where(EmailAlert.user_id == alice.id)).all()
+    assert kinds == ["deposit"]
+
+
+def test_activity_groups_filters_and_sheet(app, db, make_user, login):
+    from bashey import ledger
+
+    alice, a = make_user("Alice Ade", balance_kobo=10_000)   # one deposit
+    _, b = make_user("Bola Eze")
+    ledger.make_transfer(db, sender_account_id=a.id, recipient_account_number=b.account_number,
+                         amount_kobo=2_500, note="suya", idempotency_key="s" * 16)
+    with TestClient(app) as client:
+        login(client, alice)
+        everything = client.get("/activity").text
+        transfers = client.get("/activity?type=transfers").text
+        deposits = client.get("/activity?type=deposits").text
+    assert "Today" in everything and "Bola Eze" in everything and "Wallet funding" in everything
+    assert "Bola Eze" in transfers and "Wallet funding" not in transfers
+    assert "Wallet funding" in deposits and "Bola Eze" not in deposits
+    # Summary sheet content: masked account, Lagos time, fee, both buttons
+    assert f"****{b.account_number[-4:]}" in everything and b.account_number not in everything
+    for text in ("WAT", "₦0.00", "View receipt", "Download PDF", "Completed"):
+        assert text in everything

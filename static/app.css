@@ -40,7 +40,18 @@ html.js .reveal.in { opacity: 1; transform: none; }
 /* Bars in the spending snapshot */
 .bar { transition: width .8s cubic-bezier(.2, .8, .2, 1); }
 
+/* Transaction sheet: slides up on phones, fades in on desktop */
+#sheet .sheet-backdrop { opacity: 0; transition: opacity .2s ease; }
+#sheet .sheet-panel { transform: translateY(24px); opacity: 0; transition: transform .25s cubic-bezier(.2, .8, .2, 1), opacity .2s ease; }
+#sheet.open .sheet-backdrop { opacity: 1; }
+#sheet.open .sheet-panel { transform: none; opacity: 1; }
+@media (min-width: 768px) {
+  #sheet .sheet-panel { transform: translate(-50%, -48%); }
+  #sheet.open .sheet-panel { transform: translate(-50%, -50%); }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  #sheet .sheet-backdrop, #sheet .sheet-panel { transition: none; }
   html { scroll-behavior: auto; }
   html.js .reveal { opacity: 1; transform: none; transition: none; }
   .check-ring, .check-path { animation: none; stroke-dashoffset: 0; }

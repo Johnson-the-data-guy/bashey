@@ -23,8 +23,9 @@
     </div>
   </dl>
   <div class="mt-6 grid w-full gap-3">
-    <a href="/home" class="btn-primary w-full">Done</a>
-    {% if sent %}<a href="/send" class="btn-ghost w-full">Send again</a>{% endif %}
+    <a href="/receipts/{{ transfer.reference }}" class="btn-primary w-full"><i data-lucide="receipt" class="h-4 w-4"></i>View receipt</a>
+    <a href="/home" class="btn-ghost w-full">Done</a>
+    {% if sent %}<a href="/send" class="text-center text-sm font-medium muted">Send again</a>{% endif %}
   </div>
 </section>
 {% endblock %}
