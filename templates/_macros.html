@@ -1,0 +1,31 @@
+{% macro tx_row(row) -%}
+<li class="flex items-center gap-3 py-3.5">
+  <span class="grid h-11 w-11 shrink-0 place-items-center rounded-full {{ 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' if row.direction == 'credit' else 'bg-black/[0.04] text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300' }}">
+    {% if row.kind == 'funding' %}<i data-lucide="plus" class="h-5 w-5"></i>
+    {% elif row.direction == 'credit' %}<i data-lucide="arrow-down-left" class="h-5 w-5"></i>
+    {% else %}<i data-lucide="arrow-up-right" class="h-5 w-5"></i>{% endif %}
+  </span>
+  <div class="min-w-0 flex-1">
+    <p class="truncate text-[15px] font-medium">{{ row.counterparty }}</p>
+    <p class="truncate text-xs muted">{{ row.created_at | when }}{% if row.note %} · {{ row.note }}{% endif %}</p>
+  </div>
+  <p class="shrink-0 text-[15px] font-semibold tabular-nums {{ 'text-emerald-600 dark:text-emerald-400' if row.direction == 'credit' else '' }}">
+    {{ ('+' if row.direction == 'credit' else '−') ~ (row.amount_kobo | naira) }}
+  </p>
+</li>
+{%- endmacro %}
+
+{% macro steps(current) -%}
+<ol class="mb-6 flex items-center gap-2" aria-label="Progress">
+  {% for n, label in [(1, "Recipient"), (2, "Amount"), (3, "Confirm")] %}
+  <li class="flex flex-1 flex-col gap-1.5">
+    <span class="h-1 rounded-full {{ 'bg-ink dark:bg-white' if n <= current else 'bg-black/10 dark:bg-white/10' }}"></span>
+    <span class="text-xs {{ 'font-medium' if n == current else 'muted' }}">{{ label }}</span>
+  </li>
+  {% endfor %}
+</ol>
+{%- endmacro %}
+
+{% macro avatar(name, size="h-11 w-11", text="text-sm") -%}
+<span class="grid {{ size }} shrink-0 place-items-center rounded-full bg-gradient-to-br from-accent to-sky-400 font-display {{ text }} font-bold text-white">{{ name | initials }}</span>
+{%- endmacro %}

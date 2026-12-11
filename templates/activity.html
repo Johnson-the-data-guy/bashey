@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_macros.html" import tx_row %}
+{% block title %}Activity{% endblock %}
+{% block content %}
+<h1 class="reveal text-2xl font-bold">Activity</h1>
+<p class="reveal mt-1 text-sm muted">Credits and debits, newest first.</p>
+
+<section class="reveal card mt-5 px-5 py-2">
+  {% if rows %}
+  <ul class="divide-y divide-black/[0.05] dark:divide-white/[0.06]">
+    {% for row in rows %}{{ tx_row(row) }}{% endfor %}
+  </ul>
+  {% else %}
+  <p class="py-10 text-center text-sm muted">Nothing here yet.</p>
+  {% endif %}
+</section>
+
+{% if page > 1 or has_more %}
+<div class="mt-5 flex justify-between">
+  {% if page > 1 %}<a class="btn-ghost px-4 py-2.5 text-sm" href="/activity?page={{ page - 1 }}">Newer</a>{% else %}<span></span>{% endif %}
+  {% if has_more %}<a class="btn-ghost px-4 py-2.5 text-sm" href="/activity?page={{ page + 1 }}">Older</a>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

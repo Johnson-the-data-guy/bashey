@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% from "_macros.html" import tx_row, avatar %}
+{% block title %}Home{% endblock %}
+{% block content %}
+{# 1. Greeting #}
+<section class="reveal flex items-center gap-3">
+  {{ avatar(user.name) }}
+  <div>
+    <p class="text-xs muted">Welcome back</p>
+    <h1 class="text-xl font-bold">Hi, {{ user.name | first_name }}</h1>
+  </div>
+</section>
+
+{# 2. Balance card #}
+<section class="reveal card mt-5 overflow-hidden p-6" data-balance>
+  <div class="flex items-center justify-between">
+    <p class="text-sm muted">Available balance</p>
+    <button type="button" class="icon-btn h-8 w-8" data-balance-toggle aria-label="Show or hide balance" aria-pressed="false">
+      <i data-lucide="eye" class="h-4 w-4"></i>
+    </button>
+  </div>
+  <p class="mt-2 font-display text-[40px] font-extrabold leading-none tabular-nums">
+    <span class="balance-value">{{ account.balance_kobo | naira }}</span>
+    <span class="balance-mask tracking-widest">₦ ••••••</span>
+  </p>
+  <div class="mt-5 flex items-center justify-between rounded-2xl bg-black/[0.03] px-4 py-3 dark:bg-white/[0.04]">
+    <div>
+      <p class="text-xs muted">Account number</p>
+      <p class="font-medium tabular-nums tracking-wide">{{ account.account_number }}</p>
+    </div>
+    <button type="button" class="icon-btn h-9 w-9" data-copy="{{ account.account_number }}" aria-label="Copy account number">
+      <i data-lucide="copy" class="h-4 w-4"></i>
+    </button>
+  </div>
+</section>
+
+{# 3. Quick actions #}
+<section class="reveal mt-6 grid grid-cols-3 gap-3" aria-label="Quick actions">
+  {% for href, icon, label in [("/fund", "plus", "Fund"), ("/send", "send", "Send"), ("/activity", "history", "History")] %}
+  <a href="{{ href }}" class="group flex flex-col items-center gap-2">
+    <span class="grid h-14 w-14 place-items-center rounded-full {{ 'bg-ink text-white dark:bg-white dark:text-ink' if loop.first else 'border border-black/[0.06] bg-white dark:border-white/10 dark:bg-card' }} transition group-active:scale-95">
+      <i data-lucide="{{ icon }}" class="h-5 w-5"></i>
+    </span>
+    <span class="text-sm font-medium">{{ label }}</span>
+  </a>
+  {% endfor %}
+</section>
+
+{# 4. Finish setting up #}
+{% set done = [progress.created, progress.funded, progress.sent] | select | list | length %}
+{% if done < 3 %}
+<section class="reveal card mt-6 p-5">
+  <div class="flex items-center justify-between">
+    <h2 class="font-semibold">Finish setting up</h2>
+    <span class="text-xs muted">{{ done }}/3</span>
+  </div>
+  <div class="mt-3 h-1.5 overflow-hidden rounded-full bg-black/[0.06] dark:bg-white/10">
+    <div class="bar h-full w-0 rounded-full bg-accent" data-bar="{{ (done * 100 / 3) | round | int }}"></div>
+  </div>
+  <ul class="mt-4 space-y-1">
+    {% for ok, label, href in [(progress.created, "Account created", None), (progress.funded, "Fund your wallet", "/fund"), (progress.sent, "Make a first transfer", "/send")] %}
+    <li>
+      <a {% if href and not ok %}href="{{ href }}"{% endif %} class="flex items-center gap-3 rounded-2xl px-1 py-2 {{ 'hover:bg-black/[0.03] dark:hover:bg-white/[0.04]' if href and not ok else '' }}">
+        <span class="grid h-6 w-6 place-items-center rounded-full {{ 'bg-emerald-500 text-white' if ok else 'border border-black/15 dark:border-white/20' }}">
+          {% if ok %}<i data-lucide="check" class="h-3.5 w-3.5"></i>{% endif %}
+        </span>
+        <span class="flex-1 text-sm {{ 'muted line-through' if ok else 'font-medium' }}">{{ label }}</span>
+        {% if href and not ok %}<i data-lucide="chevron-right" class="h-4 w-4 muted"></i>{% endif %}
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{# 5. Spending snapshot #}
+<section class="reveal card mt-6 p-5">
+  <div class="flex items-center justify-between">
+    <h2 class="font-semibold">This month</h2>
+    <span class="text-xs muted">{{ month }}</span>
+  </div>
+  <div class="mt-4 space-y-4">
+    <div>
+      <div class="flex justify-between text-sm"><span class="muted">Money in</span><span class="font-semibold tabular-nums">{{ money_in | naira }}</span></div>
+      <div class="mt-2 h-2.5 overflow-hidden rounded-full bg-black/[0.05] dark:bg-white/[0.06]">
+        <div class="bar h-full w-0 rounded-full bg-emerald-500" data-bar="{{ in_pct }}"></div>
+      </div>
+    </div>
+    <div>
+      <div class="flex justify-between text-sm"><span class="muted">Money out</span><span class="font-semibold tabular-nums">{{ money_out | naira }}</span></div>
+      <div class="mt-2 h-2.5 overflow-hidden rounded-full bg-black/[0.05] dark:bg-white/[0.06]">
+        <div class="bar h-full w-0 rounded-full bg-ink dark:bg-white" data-bar="{{ out_pct }}"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+{# 6. Recent transactions #}
+<section class="reveal card mt-6 p-5">
+  <div class="flex items-center justify-between">
+    <h2 class="font-semibold">Recent transactions</h2>
+    <a href="/activity" class="text-sm font-medium text-accent">See all</a>
+  </div>
+  {% if recent %}
+  <ul class="mt-1 divide-y divide-black/[0.05] dark:divide-white/[0.06]">
+    {% for row in recent %}{{ tx_row(row) }}{% endfor %}
+  </ul>
+  {% else %}
+  <p class="py-6 text-center text-sm muted">No transactions yet. Fund your wallet to get started.</p>
+  {% endif %}
+</section>
+
+{# 7. More from Bashey #}
+<section class="reveal mt-8">
+  <h2 class="mb-3 font-semibold">More from Bashey</h2>
+  <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+    {% for icon, label in [("arrow-left-right", "FX exchange"), ("store", "POS for merchants"), ("credit-card", "Virtual cards"), ("smartphone", "Bills & airtime"), ("piggy-bank", "Savings"), ("landmark", "Loans")] %}
+    <button type="button" class="card flex flex-col items-start gap-3 p-4 text-left transition hover:-translate-y-0.5" data-toast="{{ label }}: coming soon">
+      <span class="grid h-10 w-10 place-items-center rounded-2xl bg-accent/10 text-accent"><i data-lucide="{{ icon }}" class="h-5 w-5"></i></span>
+      <span class="text-sm font-medium leading-tight">{{ label }}</span>
+      <span class="rounded-full bg-black/[0.04] px-2 py-0.5 text-[11px] font-medium muted dark:bg-white/[0.06]">Coming soon</span>
+    </button>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

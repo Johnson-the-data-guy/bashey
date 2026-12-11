@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block title %}Bashey{% endblock %} · Bashey (test mode)</title>
+  <meta name="description" content="Bashey is a fictional demo wallet in test mode. No real money.">
+  <meta name="theme-color" content="#0B0B0F">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/brand/favicon-32.png?v={{ release }}">
+  <link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png?v={{ release }}">
+  <script nonce="{{ nonce }}">
+    // Runs before paint so the page never flashes the wrong theme. Dark is the default.
+    (function () {
+      var d = document.documentElement; d.classList.add('js');
+      try { if (localStorage.getItem('bashey-theme') === 'light') d.classList.remove('dark'); } catch (e) {}
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com/3.4.16"></script>
+  <script nonce="{{ nonce }}">
+    tailwind.config = {
+      darkMode: 'class',
+      theme: { extend: {
+        colors: { ink: '#0B0B0F', card: '#15151B', accent: { DEFAULT: '#7C5CFF', soft: '#EEE9FF' } },
+        fontFamily: { display: ['"Plus Jakarta Sans"', 'Inter', 'sans-serif'], sans: ['Inter', 'system-ui', 'sans-serif'] },
+      } },
+    };
+  </script>
+  <style type="text/tailwindcss">
+    @layer components {
+      .card { @apply rounded-3xl border border-black/[0.06] bg-white/90 shadow-[0_10px_30px_-12px_rgba(17,17,40,0.12)] dark:border-white/[0.07] dark:bg-card dark:shadow-none; }
+      .btn { @apply inline-flex items-center justify-center gap-2 rounded-full px-5 py-3.5 text-[15px] font-semibold transition active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-transparent; }
+      .btn-primary { @apply btn bg-ink text-white hover:bg-black dark:bg-white dark:text-ink dark:hover:bg-zinc-200; }
+      .btn-ghost { @apply btn border border-black/10 text-ink hover:bg-black/[0.03] dark:border-white/15 dark:text-white dark:hover:bg-white/5; }
+      .input { @apply w-full rounded-2xl border border-black/10 bg-white px-4 py-3.5 text-base text-ink placeholder:text-zinc-400 focus:border-accent focus:outline-none focus:ring-4 focus:ring-accent/15 dark:border-white/10 dark:bg-white/[0.03] dark:text-white; }
+      .label { @apply mb-2 block text-sm font-medium text-zinc-600 dark:text-zinc-400; }
+      .muted { @apply text-zinc-500 dark:text-zinc-400; }
+      .icon-btn { @apply grid h-10 w-10 place-items-center rounded-full border border-black/[0.06] text-zinc-700 transition hover:bg-black/[0.04] dark:border-white/10 dark:text-zinc-200 dark:hover:bg-white/5; }
+      .error { @apply rounded-2xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300; }
+    }
+  </style>
+  <link rel="stylesheet" href="/static/app.css?v={{ release }}">
+  {% block head %}{% endblock %}
+</head>
+<body class="bashey-bg min-h-screen font-sans text-ink antialiased dark:text-white">
+  {% block body %}
+  {% if user %}
+  <header class="sticky top-0 z-30 border-b border-black/[0.04] bg-white/60 backdrop-blur-xl dark:border-white/[0.05] dark:bg-ink/60">
+    <div class="mx-auto flex h-16 max-w-5xl items-center justify-between px-4">
+      <a href="/home" class="flex items-center gap-2" aria-label="Bashey home">
+        {% include "_mark.html" %}
+      </a>
+      <nav class="hidden items-center gap-1 rounded-full border border-black/[0.06] p-1 md:flex dark:border-white/10" aria-label="Main">
+        {% for key, href, label in [("home", "/home", "Home"), ("send", "/send", "Send"), ("activity", "/activity", "Activity")] %}
+        <a href="{{ href }}" class="rounded-full px-4 py-1.5 text-sm font-medium transition {{ 'bg-ink text-white dark:bg-white dark:text-ink' if tab == key else 'text-zinc-600 hover:text-ink dark:text-zinc-400 dark:hover:text-white' }}">{{ label }}</a>
+        {% endfor %}
+      </nav>
+      <div class="flex items-center gap-2">
+        <button type="button" class="icon-btn" data-theme-toggle aria-label="Switch light or dark mode">
+          <i data-lucide="sun" class="hidden h-[18px] w-[18px] dark:block"></i>
+          <i data-lucide="moon" class="h-[18px] w-[18px] dark:hidden"></i>
+        </button>
+        <button type="button" class="icon-btn" data-toast="You're all caught up" aria-label="Notifications">
+          <i data-lucide="bell" class="h-[18px] w-[18px]"></i>
+        </button>
+        <form method="post" action="/logout">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="icon-btn" aria-label="Sign out" title="Sign out"><i data-lucide="log-out" class="h-[18px] w-[18px]"></i></button>
+        </form>
+      </div>
+    </div>
+  </header>
+  {% endif %}
+
+  <main class="mx-auto w-full max-w-[480px] px-4 pb-32 pt-6 md:pb-16">
+    {% block content %}{% endblock %}
+    <div class="mt-10 flex justify-center">
+      <span class="inline-flex items-center gap-2 rounded-full border border-amber-500/25 bg-amber-500/10 px-3.5 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300">
+        <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span> Test mode · no real money
+      </span>
+    </div>
+  </main>
+
+  {% if user %}
+  <nav class="fixed inset-x-0 bottom-0 z-30 px-4 pb-[max(env(safe-area-inset-bottom),12px)] md:hidden" aria-label="Main">
+    <div class="mx-auto flex max-w-[480px] items-center justify-around rounded-full border border-black/[0.06] bg-white/80 p-1.5 shadow-lg backdrop-blur-xl dark:border-white/10 dark:bg-card/85">
+      {% for key, href, label, icon in [("home", "/home", "Home", "house"), ("send", "/send", "Send", "send"), ("activity", "/activity", "Activity", "list")] %}
+      <a href="{{ href }}" class="flex flex-1 items-center justify-center gap-2 rounded-full py-2.5 text-sm font-medium transition {{ 'bg-ink text-white dark:bg-white dark:text-ink' if tab == key else 'text-zinc-500 dark:text-zinc-400' }}" {% if tab == key %}aria-current="page"{% endif %}>
+        <i data-lucide="{{ icon }}" class="h-[18px] w-[18px]"></i>{{ label }}
+      </a>
+      {% endfor %}
+    </div>
+  </nav>
+  {% endif %}
+  {% endblock %}
+
+  <div id="toast" role="status" aria-live="polite" class="pointer-events-none fixed inset-x-0 bottom-24 z-50 flex justify-center px-4 md:bottom-8">
+    <div class="toast-inner rounded-full bg-ink px-4 py-2.5 text-sm font-medium text-white shadow-xl dark:bg-white dark:text-ink"></div>
+  </div>
+
+  <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+  <script src="/static/app.js?v={{ release }}"></script>
+</body>
+</html>

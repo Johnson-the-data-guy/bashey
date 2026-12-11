@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Sent' if sent else 'Received' }}{% endblock %}
+{% block content %}
+<section class="card mt-4 flex flex-col items-center p-8 text-center">
+  <svg viewBox="0 0 52 52" class="h-24 w-24" aria-hidden="true">
+    <circle class="check-ring" cx="26" cy="26" r="25" fill="#10b981"/>
+    <path class="check-path" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="M15 27l7 7 15-15"/>
+  </svg>
+  <p class="mt-6 text-sm muted">{{ 'Transfer successful' if sent else 'Money received' }}</p>
+  <h1 class="mt-1 font-display text-4xl font-extrabold tabular-nums">{{ transfer.amount_kobo | naira }}</h1>
+  <p class="mt-2 text-[15px]">{{ 'to' if sent else 'from' }} <span class="font-semibold">{{ other.display_name }}</span></p>
+
+  <dl class="mt-6 w-full space-y-3 rounded-2xl bg-black/[0.03] p-4 text-left text-sm dark:bg-white/[0.04]">
+    <div class="flex justify-between gap-4"><dt class="muted">Account</dt><dd class="font-medium tabular-nums">{{ other.account_number }}</dd></div>
+    {% if transfer.note %}<div class="flex justify-between gap-4"><dt class="muted">Note</dt><dd class="truncate font-medium">{{ transfer.note }}</dd></div>{% endif %}
+    <div class="flex justify-between gap-4"><dt class="muted">Time</dt><dd class="font-medium">{{ transfer.created_at | when_full }}</dd></div>
+    <div class="flex items-center justify-between gap-4">
+      <dt class="muted">Reference</dt>
+      <dd class="flex min-w-0 items-center gap-1 font-medium">
+        <span class="truncate">{{ transfer.reference }}</span>
+        <button type="button" class="icon-btn h-7 w-7 shrink-0 border-0" data-copy="{{ transfer.reference }}" aria-label="Copy reference"><i data-lucide="copy" class="h-3.5 w-3.5"></i></button>
+      </dd>
+    </div>
+  </dl>
+  <div class="mt-6 grid w-full gap-3">
+    <a href="/home" class="btn-primary w-full">Done</a>
+    {% if sent %}<a href="/send" class="btn-ghost w-full">Send again</a>{% endif %}
+  </div>
+</section>
+{% endblock %}

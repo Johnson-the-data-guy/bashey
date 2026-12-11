@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<section class="card mt-10 flex flex-col items-center p-8 text-center">
+  <span class="grid h-16 w-16 place-items-center rounded-full bg-black/[0.04] dark:bg-white/[0.06]"><i data-lucide="circle-alert" class="h-7 w-7"></i></span>
+  <p class="mt-5 text-sm muted">Error {{ code }}</p>
+  <h1 class="mt-1 text-2xl font-bold">{{ title }}</h1>
+  <p class="mt-2 text-sm muted">{{ message }}</p>
+  {% if request_id %}<p class="mt-4 text-xs muted">Request ID: <span class="font-mono">{{ request_id }}</span></p>{% endif %}
+  <a href="/" class="btn-primary mt-6 w-full">Go home</a>
+</section>
+{% endblock %}

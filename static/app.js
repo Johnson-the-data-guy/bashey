@@ -1,0 +1,116 @@
+/* Bashey front-end behaviour. Plain JS; every page works without it except the niceties. */
+(function () {
+  "use strict";
+  var root = document.documentElement;
+
+  function store(key, value) {
+    try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); }
+    catch (e) { return null; }
+  }
+
+  if (window.lucide) window.lucide.createIcons();
+
+  // Theme toggle (dark is default; the choice is remembered)
+  document.querySelectorAll("[data-theme-toggle]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var dark = root.classList.toggle("dark");
+      store("bashey-theme", dark ? "dark" : "light");
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute("content", dark ? "#0B0B0F" : "#F3EFFF");
+    });
+  });
+
+  // Toast
+  var toastEl = document.getElementById("toast"), toastTimer;
+  function toast(msg) {
+    if (!toastEl) return;
+    toastEl.querySelector(".toast-inner").textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove("show"); }, 2200);
+  }
+  document.querySelectorAll("[data-toast]").forEach(function (el) {
+    el.addEventListener("click", function () { toast(el.getAttribute("data-toast")); });
+  });
+
+  // Balance show/hide
+  var balance = document.querySelector("[data-balance]");
+  if (balance) {
+    if (store("bashey-hide-balance") === "1") balance.classList.add("is-hidden");
+    var eye = balance.querySelector("[data-balance-toggle]");
+    eye && eye.addEventListener("click", function () {
+      var hidden = balance.classList.toggle("is-hidden");
+      store("bashey-hide-balance", hidden ? "1" : "0");
+      eye.setAttribute("aria-pressed", hidden ? "true" : "false");
+    });
+  }
+
+  // Copy buttons
+  document.querySelectorAll("[data-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = btn.getAttribute("data-copy");
+      var done = function () { toast("Copied"); };
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () { toast(text); });
+      else toast(text);
+    });
+  });
+
+  // Quick amount chips
+  document.querySelectorAll("[data-amount]").forEach(function (chip) {
+    chip.addEventListener("click", function () {
+      var input = document.getElementById(chip.getAttribute("data-target") || "amount");
+      if (input) { input.value = chip.getAttribute("data-amount"); input.focus(); }
+    });
+  });
+
+  // Forms that must only submit once (money moves)
+  document.querySelectorAll("form[data-once]").forEach(function (form) {
+    form.addEventListener("submit", function () {
+      var b = form.querySelector("button[type=submit]");
+      if (b) { b.disabled = true; b.dataset.label = b.innerHTML; b.innerHTML = "Working…"; }
+    });
+  });
+
+  // Recipient lookup on the send page: show the name once 10 digits are typed.
+  var acct = document.getElementById("account");
+  var out = document.getElementById("recipient-name");
+  if (acct && out) {
+    var last = "", seq = 0;
+    var check = function () {
+      var v = acct.value.replace(/\D/g, "").slice(0, 10);
+      if (v !== acct.value) acct.value = v;
+      if (v === last) return;
+      last = v;
+      out.className = "mt-3 min-h-[24px] text-sm muted";
+      if (v.length < 10) { out.textContent = ""; return; }
+      out.textContent = "Looking up…";
+      var mine = ++seq;
+      fetch("/send/lookup?account=" + v, { headers: { Accept: "application/json" }, credentials: "same-origin" })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (mine !== seq) return;
+          if (d.found) { out.className = "mt-3 min-h-[24px] text-sm font-medium text-emerald-600 dark:text-emerald-400"; out.textContent = "✓ " + d.name; }
+          else { out.className = "mt-3 min-h-[24px] text-sm text-red-600 dark:text-red-400"; out.textContent = d.error || "Not found"; }
+        })
+        .catch(function () { if (mine === seq) out.textContent = ""; });
+    };
+    acct.addEventListener("input", check);
+    check();
+  }
+
+  // Reveal on scroll
+  var items = document.querySelectorAll(".reveal");
+  if ("IntersectionObserver" in window) {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } });
+    }, { rootMargin: "0px 0px -6% 0px" });
+    items.forEach(function (el, i) { el.style.transitionDelay = Math.min(i * 40, 240) + "ms"; io.observe(el); });
+  } else {
+    items.forEach(function (el) { el.classList.add("in"); });
+  }
+
+  // Animate snapshot bars after paint
+  requestAnimationFrame(function () {
+    document.querySelectorAll("[data-bar]").forEach(function (b) { b.style.width = b.getAttribute("data-bar") + "%"; });
+  });
+})();

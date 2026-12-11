@@ -1,0 +1,48 @@
+/* Bashey: small hand-written layer on top of Tailwind (CDN). */
+html { scroll-behavior: smooth; color-scheme: light; }
+html.dark { color-scheme: dark; }
+h1, h2, h3, .font-display { font-family: "Plus Jakarta Sans", Inter, system-ui, sans-serif; letter-spacing: -0.02em; }
+
+/* Backgrounds: light = soft violet -> blue -> white; dark = near-black with a faint glow. */
+body.bashey-bg { background-color: #ffffff; }
+body.bashey-bg::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(180deg, #F3EFFF 0%, #EAF2FF 38%, #FFFFFF 75%);
+}
+html.dark body.bashey-bg { background-color: #0B0B0F; }
+html.dark body.bashey-bg::before {
+  background: radial-gradient(70% 45% at 50% -8%, rgba(124, 92, 255, 0.16), transparent 70%),
+              radial-gradient(40% 30% at 100% 0%, rgba(56, 189, 248, 0.06), transparent 70%);
+}
+
+/* Logos sit on a solid square; blend it into whatever is behind without recolouring the mark. */
+html.dark .logo-dark { mix-blend-mode: lighten; }
+html:not(.dark) .logo-light { mix-blend-mode: multiply; }
+
+/* Fade/slide in as sections enter the screen (only when JS is running). */
+html.js .reveal { opacity: 0; transform: translateY(10px); transition: opacity .5s ease, transform .5s ease; }
+html.js .reveal.in { opacity: 1; transform: none; }
+
+/* Balance hide/show */
+[data-balance].is-hidden .balance-value { display: none; }
+[data-balance]:not(.is-hidden) .balance-mask { display: none; }
+
+/* Toast */
+#toast .toast-inner { opacity: 0; transform: translateY(8px); transition: opacity .2s, transform .2s; }
+#toast.show .toast-inner { opacity: 1; transform: none; }
+
+/* Success check */
+.check-ring { animation: pop .45s cubic-bezier(.2, .9, .3, 1.3) both; }
+.check-path { stroke-dasharray: 48; stroke-dashoffset: 48; animation: draw .45s .25s ease-out forwards; }
+@keyframes pop { from { transform: scale(.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+
+/* Bars in the spending snapshot */
+.bar { transition: width .8s cubic-bezier(.2, .8, .2, 1); }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  html.js .reveal { opacity: 1; transform: none; transition: none; }
+  .check-ring, .check-path { animation: none; stroke-dashoffset: 0; }
+  .bar, #toast .toast-inner { transition: none; }
+}

@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_macros.html" import steps %}
+{% block title %}Send money{% endblock %}
+{% block content %}
+<h1 class="reveal text-2xl font-bold">Send money</h1>
+<p class="reveal mb-5 mt-1 text-sm muted">To any Bashey account, instantly.</p>
+{{ steps(1) }}
+{% if error %}<p class="error mb-4">{{ error }}</p>{% endif %}
+<form method="get" action="/send/amount" class="reveal card p-5">
+  <label for="account" class="label">Recipient account number</label>
+  <input id="account" name="account" class="input font-display text-xl font-semibold tracking-[0.15em] tabular-nums"
+         inputmode="numeric" autocomplete="off" placeholder="0123456789" maxlength="10"
+         pattern="[0-9]{10}" required value="{{ number }}" autofocus>
+  <p id="recipient-name" class="mt-3 min-h-[24px] text-sm muted"></p>
+  <button type="submit" class="btn-primary mt-4 w-full">Continue <i data-lucide="arrow-right" class="h-4 w-4"></i></button>
+</form>
+<p class="reveal mt-4 text-center text-xs muted">Your account number: <span class="font-medium tabular-nums">{{ account.account_number }}</span></p>
+{% endblock %}
