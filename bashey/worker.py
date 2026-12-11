@@ -1,0 +1,32 @@
+"""Background worker: `python -m bashey.worker`.
+
+Reads DATABASE_URL, REDIS_URL (required), BREVO_API_KEY, BREVO_SENDER_EMAIL, LOG_LEVEL
+(optional). Runs RQ queue "receipts" (receipts and email alerts) with the scheduler on, which
+RQ needs for retry backoff. SIGTERM: RQ finishes the current job, then exits (warm shutdown).
+"""
+
+from __future__ import annotations
+
+import os
+
+from .config import check_brevo_env, require_env
+from .logging_setup import configure_logging
+
+
+def main() -> None:
+    require_env(("DATABASE_URL", "REDIS_URL"), "worker")
+    check_brevo_env("worker")
+    configure_logging(os.environ.get("LOG_LEVEL", "INFO").upper())
+
+    from redis import Redis
+    from rq import Queue, Worker
+
+    from .jobs import QUEUE_NAME
+
+    conn = Redis.from_url(os.environ["REDIS_URL"])
+    worker = Worker([Queue(QUEUE_NAME, connection=conn)], connection=conn)
+    worker.work(with_scheduler=True, logging_level=os.environ.get("LOG_LEVEL", "INFO").upper())
+
+
+if __name__ == "__main__":
+    main()

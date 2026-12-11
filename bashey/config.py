@@ -1,0 +1,112 @@
+"""Configuration from environment variables only.
+
+The web process needs every REQUIRED variable; the worker only needs DATABASE_URL and
+REDIS_URL (see bashey/worker.py). Missing values stop the process with a clear message.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from dataclasses import dataclass
+
+REQUIRED = (
+    "DATABASE_URL",
+    "SECRET_KEY",
+    "PORT",
+    "RELEASE",
+    "BASE_URL",
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+)
+
+
+class ConfigError(RuntimeError):
+    pass
+
+
+def normalise_db_url(url: str) -> str:
+    """Accept plain postgres:// URLs and point SQLAlchemy at the psycopg 3 driver."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str
+    secret_key: str
+    port: int
+    release: str
+    base_url: str
+    google_client_id: str
+    google_client_secret: str
+    paystack_secret_key: str | None
+    paystack_public_key: str | None
+    redis_url: str | None
+    log_level: str
+    env: str
+    trusted_proxies: str
+    brevo_api_key: str | None
+
+    @property
+    def is_dev(self) -> bool:
+        return self.env == "dev"
+
+    @property
+    def paystack_enabled(self) -> bool:
+        return bool(self.paystack_secret_key and self.paystack_public_key)
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.base_url.startswith("https://")
+
+
+def require_env(names: tuple[str, ...] | list[str], process: str) -> None:
+    """Exit with a readable message if any of `names` is unset or empty."""
+    missing = [n for n in names if not os.environ.get(n, "").strip()]
+    if missing:
+        msg = (
+            f"[bashey] {process} cannot start: missing required environment variable(s): "
+            f"{', '.join(missing)}. See .env.example."
+        )
+        print(msg, file=sys.stderr, flush=True)
+        raise ConfigError(msg)
+
+
+def check_brevo_env(process: str) -> None:
+    """BREVO_API_KEY is optional, but if set Brevo needs a verified sender address too."""
+    if os.environ.get("BREVO_API_KEY", "").strip():
+        require_env(("BREVO_SENDER_EMAIL",), process)
+
+
+def load_settings() -> Settings:
+    require_env(REQUIRED, "web")
+    check_brevo_env("web")
+    env = os.environ
+    try:
+        port = int(env["PORT"])
+    except ValueError as exc:
+        print("[bashey] web cannot start: PORT must be an integer", file=sys.stderr, flush=True)
+        raise ConfigError("PORT must be an integer") from exc
+    if len(env["SECRET_KEY"]) < 32:
+        print("[bashey] web cannot start: SECRET_KEY must be at least 32 characters",
+              file=sys.stderr, flush=True)
+        raise ConfigError("SECRET_KEY too short")
+    return Settings(
+        database_url=normalise_db_url(env["DATABASE_URL"].strip()),
+        secret_key=env["SECRET_KEY"],
+        port=port,
+        release=env["RELEASE"].strip(),
+        base_url=env["BASE_URL"].strip().rstrip("/"),
+        google_client_id=env["GOOGLE_CLIENT_ID"].strip(),
+        google_client_secret=env["GOOGLE_CLIENT_SECRET"].strip(),
+        paystack_secret_key=env.get("PAYSTACK_SECRET_KEY", "").strip() or None,
+        paystack_public_key=env.get("PAYSTACK_PUBLIC_KEY", "").strip() or None,
+        redis_url=env.get("REDIS_URL", "").strip() or None,
+        log_level=env.get("LOG_LEVEL", "INFO").strip().upper() or "INFO",
+        env=env.get("ENV", "prod").strip().lower() or "prod",
+        trusted_proxies=env.get("TRUSTED_PROXIES", "127.0.0.1").strip() or "127.0.0.1",
+        brevo_api_key=env.get("BREVO_API_KEY", "").strip() or None,
+    )

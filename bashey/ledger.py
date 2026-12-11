@@ -1,0 +1,373 @@
+"""Money movement. Every function here owns its transaction: it commits on success and rolls
+back on any error, so callers must not hold uncommitted writes when calling in.
+
+Rules:
+- integer kobo only;
+- one transaction writes the debit row, the credit row and both balance updates;
+- account rows are locked with SELECT ... FOR UPDATE in a fixed (id) order, so concurrent
+  transfers serialise per account and can't deadlock;
+- transfers are idempotent per (sender, idempotency_key); fundings per reference.
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import and_, case, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, aliased
+
+from .models import (
+    SYSTEM_SETTLEMENT_ACCOUNT,
+    Account,
+    Funding,
+    LedgerEntry,
+    Transfer,
+    User,
+)
+from .money import validate_kobo
+
+LAGOS = ZoneInfo("Africa/Lagos")
+ACCOUNT_NUMBER_RE = re.compile(r"^\d{10}$")
+IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+NOTE_MAX = 100
+
+
+class TransferError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass
+class TransferResult:
+    transfer: Transfer
+    created: bool  # False when an earlier request with the same idempotency key already ran
+
+
+# --------------------------------------------------------------------------- helpers
+
+def new_reference(kind: str) -> str:
+    """BSH-T-20261211-3F9A1C7D2B0E (kind T=transfer, F=funding)."""
+    day = datetime.now(LAGOS).strftime("%Y%m%d")
+    return f"BSH-{kind}-{day}-{secrets.token_hex(6).upper()}"
+
+
+def new_account_number() -> str:
+    # First digit 1-9: user numbers never collide with the reserved system number 0000000000.
+    return str(secrets.randbelow(9) + 1) + "".join(str(secrets.randbelow(10)) for _ in range(9))
+
+
+def clean_note(raw: str | None) -> str:
+    text = "".join(ch for ch in (raw or "") if ch.isprintable()).strip()
+    if len(text) > NOTE_MAX:
+        raise TransferError("note_too_long", f"Keep the note under {NOTE_MAX} characters")
+    return text
+
+
+def _lock_accounts(db: Session, ids: list[uuid.UUID]) -> dict[uuid.UUID, Account]:
+    rows = db.scalars(
+        select(Account)
+        .where(Account.id.in_(ids))
+        .order_by(Account.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    return {a.id: a for a in rows}
+
+
+def _find_transfer(db: Session, sender_id: uuid.UUID, key: str) -> Transfer | None:
+    return db.scalar(
+        select(Transfer).where(
+            Transfer.sender_account_id == sender_id, Transfer.idempotency_key == key
+        )
+    )
+
+
+# --------------------------------------------------------------------------- accounts
+
+def get_or_create_user(db: Session, *, google_sub: str, email: str, name: str,
+                       avatar_url: str | None) -> User:
+    """Upsert the Google user; create their account (random 10-digit number) on first login."""
+    try:
+        user = db.scalar(select(User).where(User.google_sub == google_sub))
+        if user is None:
+            user = User(google_sub=google_sub, email=email, name=name, avatar_url=avatar_url)
+            db.add(user)
+            db.flush()
+            for _ in range(10):
+                number = new_account_number()
+                if db.scalar(select(Account.id).where(Account.account_number == number)) is None:
+                    break
+            else:  # pragma: no cover - 1 in 10^9 odds, ten times over
+                raise RuntimeError("could not allocate an account number")
+            db.add(Account(user_id=user.id, account_number=number, display_name=name))
+        else:
+            user.email, user.name, user.avatar_url = email, name, avatar_url
+            db.execute(
+                Account.__table__.update()
+                .where(Account.user_id == user.id)
+                .values(display_name=name)
+            )
+        db.commit()
+        return user
+    except IntegrityError:
+        # Two first-logins raced (double click). The other one won; use its row.
+        db.rollback()
+        user = db.scalar(select(User).where(User.google_sub == google_sub))
+        if user is None:
+            raise
+        return user
+    except Exception:
+        db.rollback()
+        raise
+
+
+def account_for_user(db: Session, user_id: uuid.UUID) -> Account | None:
+    return db.scalar(select(Account).where(Account.user_id == user_id))
+
+
+def find_account_by_number(db: Session, number: str) -> Account | None:
+    if not ACCOUNT_NUMBER_RE.match(number or ""):
+        return None
+    return db.scalar(
+        select(Account).where(Account.account_number == number, Account.is_system.is_(False))
+    )
+
+
+def settlement_account(db: Session) -> Account:
+    acc = db.scalar(select(Account).where(Account.account_number == SYSTEM_SETTLEMENT_ACCOUNT))
+    if acc is None:
+        raise RuntimeError("settlement account missing: run `alembic upgrade head`")
+    return acc
+
+
+# --------------------------------------------------------------------------- transfers
+
+def make_transfer(
+    db: Session,
+    *,
+    sender_account_id: uuid.UUID,
+    recipient_account_number: str,
+    amount_kobo: int,
+    note: str,
+    idempotency_key: str,
+) -> TransferResult:
+    if not IDEMPOTENCY_KEY_RE.match(idempotency_key or ""):
+        raise TransferError("bad_key", "This form has expired. Please start the transfer again.")
+    try:
+        amount_kobo = validate_kobo(amount_kobo)
+    except ValueError as exc:
+        raise TransferError("bad_amount", str(exc)) from exc
+    note = clean_note(note)
+
+    try:
+        existing = _find_transfer(db, sender_account_id, idempotency_key)
+        if existing is not None:
+            db.commit()
+            return TransferResult(existing, created=False)
+
+        recipient = find_account_by_number(db, recipient_account_number)
+        if recipient is None:
+            raise TransferError("unknown_account", "No Bashey account has that number")
+        if recipient.id == sender_account_id:
+            raise TransferError("self_transfer", "You can't send money to yourself")
+
+        locked = _lock_accounts(db, [sender_account_id, recipient.id])
+        sender, recipient = locked[sender_account_id], locked[recipient.id]
+
+        # Re-check under the lock: a concurrent request with the same key may have just committed.
+        existing = _find_transfer(db, sender_account_id, idempotency_key)
+        if existing is not None:
+            db.commit()
+            return TransferResult(existing, created=False)
+
+        if sender.balance_kobo < amount_kobo:
+            raise TransferError("insufficient_funds", "Insufficient balance for this transfer")
+
+        transfer = Transfer(
+            reference=new_reference("T"),
+            sender_account_id=sender.id,
+            recipient_account_id=recipient.id,
+            amount_kobo=amount_kobo,
+            note=note,
+            idempotency_key=idempotency_key,
+        )
+        db.add(transfer)
+        db.flush()
+        sender.balance_kobo -= amount_kobo
+        recipient.balance_kobo += amount_kobo
+        db.add_all([
+            LedgerEntry(account_id=sender.id, direction="debit", amount_kobo=amount_kobo,
+                        counterparty_account_id=recipient.id, transfer_id=transfer.id, note=note),
+            LedgerEntry(account_id=recipient.id, direction="credit", amount_kobo=amount_kobo,
+                        counterparty_account_id=sender.id, transfer_id=transfer.id, note=note),
+        ])
+        db.commit()
+        return TransferResult(transfer, created=True)
+    except IntegrityError:
+        # Unique (sender, key) fired: a twin request beat us to it. Return its result.
+        db.rollback()
+        existing = _find_transfer(db, sender_account_id, idempotency_key)
+        db.commit()
+        if existing is None:
+            raise
+        return TransferResult(existing, created=False)
+    except Exception:
+        db.rollback()
+        raise
+
+
+# --------------------------------------------------------------------------- funding
+
+def create_funding(db: Session, *, account_id: uuid.UUID, amount_kobo: int, provider: str) -> Funding:
+    funding = Funding(
+        reference=new_reference("F"),
+        account_id=account_id,
+        amount_kobo=validate_kobo(amount_kobo),
+        provider=provider,
+        status="pending",
+    )
+    db.add(funding)
+    db.commit()
+    return funding
+
+
+def credit_funding(db: Session, *, reference: str, amount_kobo: int, currency: str = "NGN") -> str:
+    """Credit a pending funding exactly once. Returns credited|duplicate|unknown|mismatch|ignored.
+
+    Called by the Paystack webhook (after signature check) and by the simulate button.
+    The funding row is locked, so the same reference arriving twice at once credits once.
+    """
+    try:
+        funding = db.scalar(
+            select(Funding)
+            .where(Funding.reference == reference)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if funding is None:
+            db.commit()
+            return "unknown"
+        if funding.status == "success":
+            db.commit()
+            return "duplicate"
+        if funding.status != "pending":
+            db.commit()
+            return "ignored"
+        if amount_kobo != funding.amount_kobo or currency != "NGN":
+            funding.status = "failed"
+            db.commit()
+            return "mismatch"
+
+        settlement = settlement_account(db)
+        locked = _lock_accounts(db, [settlement.id, funding.account_id])
+        settlement, account = locked[settlement.id], locked[funding.account_id]
+        settlement.balance_kobo -= funding.amount_kobo
+        account.balance_kobo += funding.amount_kobo
+        db.add_all([
+            LedgerEntry(account_id=settlement.id, direction="debit",
+                        amount_kobo=funding.amount_kobo, counterparty_account_id=account.id,
+                        funding_id=funding.id, note="Wallet funding"),
+            LedgerEntry(account_id=account.id, direction="credit",
+                        amount_kobo=funding.amount_kobo, counterparty_account_id=settlement.id,
+                        funding_id=funding.id, note="Wallet funding"),
+        ])
+        funding.status = "success"
+        funding.credited_at = datetime.now(UTC)
+        db.commit()
+        return "credited"
+    except Exception:
+        db.rollback()
+        raise
+
+
+# --------------------------------------------------------------------------- read models
+
+@dataclass
+class ActivityRow:
+    direction: str
+    amount_kobo: int
+    counterparty: str
+    note: str
+    reference: str
+    kind: str  # transfer | funding
+    created_at: datetime
+
+
+def activity(db: Session, account_id: uuid.UUID, *, limit: int = 50, offset: int = 0) -> list[ActivityRow]:
+    cp = aliased(Account)
+    stmt = (
+        select(
+            LedgerEntry.direction,
+            LedgerEntry.amount_kobo,
+            LedgerEntry.note,
+            LedgerEntry.created_at,
+            LedgerEntry.funding_id,
+            cp.display_name,
+            cp.is_system,
+            func.coalesce(Transfer.reference, Funding.reference).label("reference"),
+        )
+        .join(cp, cp.id == LedgerEntry.counterparty_account_id)
+        .outerjoin(Transfer, Transfer.id == LedgerEntry.transfer_id)
+        .outerjoin(Funding, Funding.id == LedgerEntry.funding_id)
+        .where(LedgerEntry.account_id == account_id)
+        .order_by(LedgerEntry.created_at.desc(), LedgerEntry.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    out = []
+    for r in db.execute(stmt):
+        is_funding = r.funding_id is not None
+        out.append(ActivityRow(
+            direction=r.direction,
+            amount_kobo=r.amount_kobo,
+            counterparty="Wallet funding" if is_funding else r.display_name,
+            note="" if is_funding else r.note,
+            reference=r.reference,
+            kind="funding" if is_funding else "transfer",
+            created_at=r.created_at,
+        ))
+    return out
+
+
+def month_totals(db: Session, account_id: uuid.UUID) -> tuple[int, int]:
+    """(money_in, money_out) in kobo for the current calendar month, Lagos time."""
+    now = datetime.now(LAGOS)
+    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    end = (start + timedelta(days=32)).replace(day=1)
+    row = db.execute(
+        select(
+            func.coalesce(func.sum(case((LedgerEntry.direction == "credit", LedgerEntry.amount_kobo), else_=0)), 0),
+            func.coalesce(func.sum(case((LedgerEntry.direction == "debit", LedgerEntry.amount_kobo), else_=0)), 0),
+        ).where(and_(LedgerEntry.account_id == account_id,
+                     LedgerEntry.created_at >= start, LedgerEntry.created_at < end))
+    ).one()
+    return int(row[0]), int(row[1])
+
+
+def setup_progress(db: Session, account_id: uuid.UUID) -> dict[str, bool]:
+    funded = db.scalar(
+        select(func.count()).select_from(Funding)
+        .where(Funding.account_id == account_id, Funding.status == "success")
+    ) or 0
+    sent = db.scalar(
+        select(func.count()).select_from(Transfer).where(Transfer.sender_account_id == account_id)
+    ) or 0
+    return {"created": True, "funded": funded > 0, "sent": sent > 0}
+
+
+def ledger_sum(db: Session, account_id: uuid.UUID) -> int:
+    """Balance recomputed from the ledger alone. Tests assert it equals accounts.balance_kobo."""
+    return int(db.scalar(
+        select(func.coalesce(func.sum(case(
+            (LedgerEntry.direction == "credit", LedgerEntry.amount_kobo),
+            else_=-LedgerEntry.amount_kobo,
+        )), 0)).where(LedgerEntry.account_id == account_id)
+    ))
