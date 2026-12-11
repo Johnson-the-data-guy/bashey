@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>{{ e.subject }}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F4F4F6;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#F4F4F6;">{{ e.subtitle }}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F4F4F6;">
+  <tr>
+    <td align="center" style="padding:32px 12px;">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background-color:#FFFFFF;border:1px solid #E5E7EB;border-radius:20px;">
+        <tr>
+          <td align="center" style="padding:36px 40px 8px 40px;">
+            <img src="{{ logo_url }}" width="120" height="120" alt="Bashey" style="display:block;width:120px;height:120px;border:0;outline:none;text-decoration:none;">
+          </td>
+        </tr>
+        <tr>
+          <td align="center" style="padding:16px 40px 0 40px;font-family:Inter,'Segoe UI',Helvetica,Arial,sans-serif;font-size:26px;line-height:32px;font-weight:700;color:#0B0B0F;">
+            {{ e.title }}
+          </td>
+        </tr>
+        <tr>
+          <td align="center" style="padding:10px 40px 0 40px;font-family:Inter,'Segoe UI',Helvetica,Arial,sans-serif;font-size:16px;line-height:24px;color:#6B7280;">
+            {{ e.subtitle }}
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:28px 40px 4px 40px;">
+            <div style="height:1px;line-height:1px;font-size:1px;background-color:#E5E7EB;">&nbsp;</div>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:8px 40px 0 40px;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+              {% for label, value in e.details %}
+              <tr>
+                <td style="padding:11px 0;border-bottom:1px solid #F0F0F2;font-family:Inter,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;color:#6B7280;">{{ label }}</td>
+                <td align="right" style="padding:11px 0;border-bottom:1px solid #F0F0F2;font-family:Inter,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;font-weight:600;color:#0B0B0F;">{{ value }}</td>
+              </tr>
+              {% endfor %}
+            </table>
+          </td>
+        </tr>
+        {% if e.extra_line %}
+        <tr>
+          <td align="center" style="padding:20px 40px 0 40px;font-family:Inter,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;line-height:21px;color:#0B0B0F;">
+            {{ e.extra_line }}
+          </td>
+        </tr>
+        {% endif %}
+        <tr>
+          <td align="center" style="padding:28px 40px 36px 40px;">
+            <a href="{{ base_url }}{{ e.button_path }}" style="display:inline-block;background-color:#0B0B0F;color:#FFFFFF;font-family:Inter,'Segoe UI',Helvetica,Arial,sans-serif;font-size:16px;line-height:20px;font-weight:600;text-decoration:none;padding:15px 34px;border-radius:999px;">{{ e.button_label }}</a>
+          </td>
+        </tr>
+      </table>
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;">
+        <tr>
+          <td align="center" style="padding:20px 24px 0 24px;font-family:Inter,'Segoe UI',Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#9CA3AF;">
+            Test mode · no real money · Bashey is a demo app
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>

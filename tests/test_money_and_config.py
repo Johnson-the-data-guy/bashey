@@ -48,8 +48,35 @@ def test_missing_config_refuses_to_start(monkeypatch, capsys):
     assert "GOOGLE_CLIENT_SECRET" in capsys.readouterr().err
 
 
-def test_brevo_key_needs_sender(monkeypatch):
+def test_brevo_key_needs_mail_from(monkeypatch):
     monkeypatch.setenv("BREVO_API_KEY", "xkeysib-test")
-    monkeypatch.delenv("BREVO_SENDER_EMAIL", raising=False)
+    monkeypatch.delenv("MAIL_FROM", raising=False)
     with pytest.raises(ConfigError):
         load_settings()
+    monkeypatch.setenv("MAIL_FROM", "not-an-address")
+    with pytest.raises(ConfigError):
+        load_settings()
+    monkeypatch.setenv("MAIL_FROM", "Bashey <alerts@example.com>")
+    load_settings()
+
+
+def test_short_name_and_masking():
+    from bashey.receipts import mask_account, short_name
+
+    assert short_name("Ada Obi") == "Ada O."
+    assert short_name("Johnson Ade Akin") == "Johnson A."
+    assert short_name("Cher") == "Cher"
+    assert mask_account("1234567890") == "****7890"
+
+
+@pytest.mark.parametrize("ua,label", [
+    ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "Chrome on Windows"),
+    ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1", "Safari on iPhone"),
+    ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0", "Edge on Windows"),
+    ("Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0", "Firefox on Linux"),
+    ("", "Unknown device"),
+])
+def test_device_label(ua, label):
+    from bashey.useragent import describe
+
+    assert describe(ua) == label

@@ -1,8 +1,9 @@
 """Background worker: `python -m bashey.worker`.
 
-Reads DATABASE_URL, REDIS_URL (required), BREVO_API_KEY, BREVO_SENDER_EMAIL, LOG_LEVEL
-(optional). Runs RQ queue "receipts" (receipts and email alerts) with the scheduler on, which
-RQ needs for retry backoff. SIGTERM: RQ finishes the current job, then exits (warm shutdown).
+Reads DATABASE_URL, REDIS_URL, BASE_URL (required); BREVO_API_KEY, MAIL_FROM, LOG_LEVEL
+(optional). Runs RQ queue "alerts" (email alert jobs) with the scheduler on, which RQ needs for
+retry backoff. SIGTERM: RQ stops taking jobs, finishes the current one, then exits (warm
+shutdown). A second SIGTERM/SIGINT forces a cold shutdown.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from .logging_setup import configure_logging
 
 
 def main() -> None:
-    require_env(("DATABASE_URL", "REDIS_URL"), "worker")
+    require_env(("DATABASE_URL", "REDIS_URL", "BASE_URL"), "worker")
     check_brevo_env("worker")
     configure_logging(os.environ.get("LOG_LEVEL", "INFO").upper())
 

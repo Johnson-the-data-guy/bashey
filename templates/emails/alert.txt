@@ -1,0 +1,17 @@
+BASHEY
+
+{{ e.title }}
+{{ e.subtitle }}
+
+{% for label, value in e.details %}
+{{ label }}: {{ value }}
+{% endfor %}
+{% if e.extra_line %}
+
+{{ e.extra_line }}
+{% endif %}
+
+{{ e.button_label }}: {{ base_url }}{{ e.button_path }}
+
+--
+Test mode · no real money · Bashey is a demo app

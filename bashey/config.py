@@ -1,7 +1,7 @@
 """Configuration from environment variables only.
 
-The web process needs every REQUIRED variable; the worker only needs DATABASE_URL and
-REDIS_URL (see bashey/worker.py). Missing values stop the process with a clear message.
+The web process needs every REQUIRED variable; the worker needs DATABASE_URL, REDIS_URL and
+BASE_URL (see bashey/worker.py). Missing values stop the process with a clear message.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import dataclass
+from email.utils import parseaddr
 
 REQUIRED = (
     "DATABASE_URL",
@@ -76,9 +77,15 @@ def require_env(names: tuple[str, ...] | list[str], process: str) -> None:
 
 
 def check_brevo_env(process: str) -> None:
-    """BREVO_API_KEY is optional, but if set Brevo needs a verified sender address too."""
+    """BREVO_API_KEY is optional, but if set Brevo needs MAIL_FROM: a sender verified in
+    Brevo, either "alerts@example.com" or "Bashey <alerts@example.com>"."""
     if os.environ.get("BREVO_API_KEY", "").strip():
-        require_env(("BREVO_SENDER_EMAIL",), process)
+        require_env(("MAIL_FROM",), process)
+        _, addr = parseaddr(os.environ["MAIL_FROM"])
+        if "@" not in addr:
+            msg = f"[bashey] {process} cannot start: MAIL_FROM must contain an email address"
+            print(msg, file=sys.stderr, flush=True)
+            raise ConfigError(msg)
 
 
 def load_settings() -> Settings:

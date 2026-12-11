@@ -1,36 +1,56 @@
-"""Transfer email alerts via the Brevo transactional API.
+"""Email alerts via the Brevo transactional API: sign-in, transfer and deposit.
 
-One job per (transfer, role) where role is "sender" or "recipient". Guarantees:
+One RQ job per (kind, event, recipient): send_alert("transfer", transfer_id, user_id).
 
-- At most one email per transfer per recipient. Before calling Brevo the job *claims* the
-  email_alerts row (pending/retry -> sending) in its own committed transaction. Only the job
-  that wins the claim calls Brevo.
-- Retry with backoff only when we KNOW Brevo did not accept the email: connection refused, 429
-  or 5xx. The job sets status 'retry' and raises, and RQ re-runs it (see jobs.EMAIL_RETRY).
-  A read timeout is ambiguous (Brevo may have sent it), so it is marked 'unknown' and NOT
-  retried: we accept a possibly-missed alert over a duplicate.
-- Without BREVO_API_KEY the email is logged (masked address + subject) and marked 'logged'.
+Guarantees:
+- At most one email per event per recipient. Before calling Brevo the job claims its
+  email_alerts row (pending/retry -> sending) in its own committed transaction; only the job
+  that wins the claim calls Brevo. UNIQUE (kind, event_id, user_id) backs this up.
+- Retry with backoff only when we KNOW Brevo did not accept the email: connection refused,
+  429 or 5xx. The job marks the row 'retry' and raises, and RQ re-runs it (jobs.EMAIL_RETRY).
+  A timeout after the request was sent is ambiguous (Brevo may have sent it), so the row is
+  marked 'unknown' and NOT retried: a missed alert is better than a duplicate.
+- Without BREVO_API_KEY the email is not sent: we log kind, masked address, subject and size.
+  Email bodies are never logged.
+- Emails never contain full account numbers, balances, sign-in links or secrets.
+
+Reads: DATABASE_URL, BASE_URL (logo + button links), BREVO_API_KEY, MAIL_FROM.
 """
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import uuid
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from email.utils import parseaddr
+from pathlib import Path
 
 import httpx
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
 
+from . import receipts
 from .config import normalise_db_url
 from .db import get_sessionmaker
-from .models import Account, EmailAlert, Transfer, User
+from .models import ALERT_KINDS, Account, EmailAlert, Funding, LoginEvent, Transfer, User
 from .money import format_naira
+from .pdf import render_receipt_pdf
 
 log = logging.getLogger("bashey.emails")
 BREVO_URL = "https://api.brevo.com/v3/smtp/email"
-ROLES = ("sender", "recipient")
+TEMPLATES = Path(__file__).resolve().parent.parent / "templates" / "emails"
+
+_env = Environment(
+    loader=FileSystemLoader(str(TEMPLATES)),
+    autoescape=select_autoescape(enabled_extensions=("html",), default_for_string=False),
+    trim_blocks=True,
+    lstrip_blocks=True,
+)
 
 
 class RetryableEmailError(RuntimeError):
@@ -42,39 +62,110 @@ def mask_email(addr: str) -> str:
     return (local[:1] + "***@" + domain) if domain else "***"
 
 
-def _compose(role: str, transfer: Transfer, sender: Account, recipient: Account) -> tuple[str, str]:
-    amount = format_naira(transfer.amount_kobo)
-    if role == "sender":
-        subject = f"You sent {amount} to {recipient.display_name}"
-        lead = f"You sent {amount} to {recipient.display_name} (******{recipient.account_number[-4:]})."
-    else:
-        subject = f"You received {amount} from {sender.display_name}"
-        lead = f"You received {amount} from {sender.display_name}."
-    note = f'\nNote: "{transfer.note}"' if transfer.note else ""
-    text = (
-        f"{lead}{note}\n"
-        f"Reference: {transfer.reference}\n"
-        f"Time: {transfer.created_at.isoformat(timespec='seconds')}\n\n"
-        "Bashey is a fictional demo app in TEST MODE. No real money moved."
-    )
-    return subject, text
+# --------------------------------------------------------------------------- composing
+
+@dataclass
+class Email:
+    subject: str
+    title: str
+    subtitle: str
+    details: list[tuple[str, str]]
+    button_label: str
+    button_path: str
+    extra_line: str = ""
+    attachment: tuple[str, bytes] | None = None
+    preheader: str = field(default="")
 
 
-def _send_brevo(api_key: str, sender_email: str, to_email: str, to_name: str,
-                subject: str, text: str) -> str:
-    """Returns Brevo's messageId. Raises RetryableEmailError / TimeoutError / RuntimeError."""
-    try:
-        resp = httpx.post(
-            BREVO_URL,
-            headers={"api-key": api_key, "accept": "application/json"},
-            json={
-                "sender": {"name": "Bashey (test mode)", "email": sender_email},
-                "to": [{"email": to_email, "name": to_name}],
-                "subject": subject,
-                "textContent": text,
-            },
-            timeout=httpx.Timeout(10.0, connect=5.0),
+def _party(name: str, masked: str) -> str:
+    return f"{receipts.short_name(name)} · {masked}" if masked else name
+
+
+def compose(db: Session, kind: str, event_id: uuid.UUID, user: User) -> Email | None:
+    """Build the email for one recipient, or None if the event doesn't involve them."""
+    if kind == "signin":
+        ev = db.get(LoginEvent, event_id)
+        if ev is None or ev.user_id != user.id:
+            return None
+        return Email(
+            subject="New sign-in to Bashey",
+            title="New sign-in to Bashey",
+            subtitle="Your Bashey account was just signed in to.",
+            details=[("Time", receipts.lagos_time(ev.created_at)), ("Device", ev.device)],
+            extra_line="If this wasn't you, contact support.",
+            button_label="View activity", button_path="/activity",
         )
+
+    account = db.scalar(select(Account).where(Account.user_id == user.id))
+    if account is None:
+        return None
+
+    if kind == "transfer":
+        t = db.get(Transfer, event_id)
+        if t is None or account.id not in (t.sender_account_id, t.recipient_account_id):
+            return None
+        r = receipts.for_transfer(db, t)
+        amount = format_naira(t.amount_kobo)
+        if account.id == t.sender_account_id:
+            title = f"You sent {amount} to {receipts.short_name(r.to_name)}"
+            counterparty = ("To", _party(r.to_name, r.to_account))
+        else:
+            title = f"You received {amount} from {receipts.short_name(r.from_name)}"
+            counterparty = ("From", _party(r.from_name, r.from_account))
+        details = [("Amount", amount), counterparty, ("Reference", r.reference),
+                   ("Date and time", r.when)]
+        if r.note:
+            details.append(("Note", r.note))
+        details.append(("Fee", format_naira(0)))
+        return Email(
+            subject=title, title=title, subtitle="Transfer completed", details=details,
+            button_label="View receipt", button_path=f"/receipts/{r.reference}",
+            attachment=(f"bashey-receipt-{r.reference}.pdf", render_receipt_pdf(r)),
+        )
+
+    if kind == "deposit":
+        f = db.get(Funding, event_id)
+        if f is None or f.account_id != account.id or f.status != "success":
+            return None
+        r = receipts.for_funding(db, f)
+        title = f"{r.amount} added to your wallet"
+        return Email(
+            subject=title, title=title,
+            subtitle="Simulated funding (test mode)" if r.simulated else "Paystack payment confirmed",
+            details=[("Amount", r.amount), ("Method", r.from_name), ("Reference", r.reference),
+                     ("Date and time", r.when), ("Fee", format_naira(0))],
+            button_label="View receipt", button_path=f"/receipts/{r.reference}",
+            attachment=(f"bashey-receipt-{r.reference}.pdf", render_receipt_pdf(r)),
+        )
+    raise ValueError(f"unknown alert kind {kind!r}")
+
+
+def render(email: Email, base_url: str) -> tuple[str, str]:
+    """(html, text). HTML uses inline CSS only; email clients drop <style> and external CSS."""
+    ctx = {"e": email, "base_url": base_url.rstrip("/"),
+           "logo_url": base_url.rstrip("/") + "/static/brand/bashey-logo-light.png"}
+    return _env.get_template("alert.html").render(ctx), _env.get_template("alert.txt").render(ctx)
+
+
+# --------------------------------------------------------------------------- sending
+
+def _send_brevo(api_key: str, mail_from: str, to_email: str, to_name: str, subject: str,
+                html: str, text: str, attachment: tuple[str, bytes] | None) -> str:
+    """Returns Brevo's messageId. Raises RetryableEmailError / TimeoutError / RuntimeError."""
+    from_name, from_addr = parseaddr(mail_from)
+    payload = {
+        "sender": {"name": from_name or "Bashey (test mode)", "email": from_addr},
+        "to": [{"email": to_email, "name": to_name}],
+        "subject": subject,
+        "htmlContent": html,
+        "textContent": text,
+    }
+    if attachment:
+        payload["attachment"] = [{"name": attachment[0],
+                                  "content": base64.b64encode(attachment[1]).decode()}]
+    try:
+        resp = httpx.post(BREVO_URL, headers={"api-key": api_key, "accept": "application/json"},
+                          json=payload, timeout=httpx.Timeout(15.0, connect=5.0))
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         raise RetryableEmailError("Brevo unreachable") from exc
     except httpx.TimeoutException as exc:
@@ -89,57 +180,54 @@ def _send_brevo(api_key: str, sender_email: str, to_email: str, to_name: str,
         return ""
 
 
-def send_transfer_email(transfer_id: str, role: str, database_url: str | None = None) -> str:
-    """RQ job. Returns the final status for this (transfer, role)."""
-    if role not in ROLES:
-        raise ValueError(f"bad role {role!r}")
+def send_alert(kind: str, event_id: str, user_id: str, database_url: str | None = None) -> str:
+    """RQ job. Returns the final status of this (kind, event, recipient)."""
+    if kind not in ALERT_KINDS:
+        raise ValueError(f"bad alert kind {kind!r}")
     url = database_url or normalise_db_url(os.environ["DATABASE_URL"])
-    tid = uuid.UUID(transfer_id)
+    eid, uid = uuid.UUID(event_id), uuid.UUID(user_id)
+    key = (EmailAlert.kind == kind, EmailAlert.event_id == eid, EmailAlert.user_id == uid)
+    meta = {"kind": kind, "event": event_id, "job": "send_alert"}
     Session = get_sessionmaker(url)
 
-    # 1. Make sure the row exists, then try to claim it. Separate committed transaction so the
-    #    claim is visible to any twin job before we talk to Brevo.
+    # 1. Create the row if needed and try to claim it, committed before talking to Brevo.
     with Session() as db:
-        transfer = db.get(Transfer, tid)
-        if transfer is None:
-            log.warning("email skipped: transfer not found", extra={"transfer_id": transfer_id})
+        user = db.get(User, uid)
+        email = compose(db, kind, eid, user) if user else None
+        if email is None:
+            log.warning("alert skipped: event not found for this user", extra=meta)
             return "missing"
-        sender = db.get(Account, transfer.sender_account_id)
-        recipient = db.get(Account, transfer.recipient_account_id)
-        target = db.get(User, (sender if role == "sender" else recipient).user_id)
         db.execute(
             insert(EmailAlert)
-            .values(id=uuid.uuid4(), transfer_id=tid, role=role, to_email=target.email)
-            .on_conflict_do_nothing(index_elements=["transfer_id", "role"])
+            .values(id=uuid.uuid4(), kind=kind, event_id=eid, user_id=uid, to_email=user.email)
+            .on_conflict_do_nothing(constraint="uq_email_alerts_event_user")
         )
         claimed = db.execute(
-            update(EmailAlert)
-            .where(EmailAlert.transfer_id == tid, EmailAlert.role == role,
-                   EmailAlert.status.in_(("pending", "retry")))
-            .values(status="sending", attempts=EmailAlert.attempts + 1,
-                    updated_at=datetime.now(UTC))
+            update(EmailAlert).where(*key, EmailAlert.status.in_(("pending", "retry")))
+            .values(status="sending", attempts=EmailAlert.attempts + 1, updated_at=datetime.now(UTC))
             .returning(EmailAlert.id)
         ).scalar_one_or_none()
         db.commit()
         if claimed is None:
-            status = db.scalar(select(EmailAlert.status).where(
-                EmailAlert.transfer_id == tid, EmailAlert.role == role))
-            log.info("email already handled", extra={"transfer_id": transfer_id, "event": status})
+            status = db.scalar(select(EmailAlert.status).where(*key))
+            log.info("alert already handled", extra={**meta, "status": status})
             return status or "missing"
-        subject, text = _compose(role, transfer, sender, recipient)
-        to_email, to_name = target.email, target.name
+        to_email, to_name = user.email, user.name
 
     # 2. Send (or log), then record the outcome.
+    base_url = os.environ.get("BASE_URL", "").strip().rstrip("/")
     api_key = os.environ.get("BREVO_API_KEY", "").strip()
-    sender_email = os.environ.get("BREVO_SENDER_EMAIL", "").strip()
+    html, text = render(email, base_url)
     message_id, error, retry = None, None, False
     if not api_key:
         status = "logged"
-        log.info("email not sent (BREVO_API_KEY unset): %s -> %s", subject, mask_email(to_email),
-                 extra={"transfer_id": transfer_id, "job": "send_transfer_email"})
+        log.info("email not sent (BREVO_API_KEY unset)", extra={
+            **meta, "to": mask_email(to_email), "subject": email.subject,
+            "bytes": len(html.encode()) + (len(email.attachment[1]) if email.attachment else 0)})
     else:
         try:
-            message_id = _send_brevo(api_key, sender_email, to_email, to_name, subject, text)
+            message_id = _send_brevo(api_key, os.environ.get("MAIL_FROM", ""), to_email, to_name,
+                                     email.subject, html, text, email.attachment)
             status = "sent"
         except RetryableEmailError as exc:
             status, error, retry = "retry", str(exc), True
@@ -149,17 +237,13 @@ def send_transfer_email(transfer_id: str, role: str, database_url: str | None = 
             status, error = "failed", f"{type(exc).__name__}: {exc}"[:300]
 
     with Session() as db:
-        db.execute(
-            update(EmailAlert)
-            .where(EmailAlert.transfer_id == tid, EmailAlert.role == role)
-            .values(status=status, provider_message_id=message_id, last_error=error,
-                    sent_at=datetime.now(UTC) if status in ("sent", "logged") else None,
-                    updated_at=datetime.now(UTC))
-        )
+        db.execute(update(EmailAlert).where(*key).values(
+            status=status, provider_message_id=message_id, last_error=error,
+            sent_at=datetime.now(UTC) if status in ("sent", "logged") else None,
+            updated_at=datetime.now(UTC)))
         db.commit()
 
-    log.info("email %s", status, extra={"transfer_id": transfer_id, "job": "send_transfer_email",
-                                        "event": role, "error": error})
+    log.info("alert %s", status, extra={**meta, "status": status, "error": error})
     if retry:
         raise RetryableEmailError(error)  # RQ schedules the next attempt with backoff
     return status

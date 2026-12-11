@@ -14,7 +14,7 @@ request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 # so a careless log call can't leak a header dict or token.
 _ALLOWED_EXTRAS = (
     "path", "method", "status", "duration_ms", "client_ip", "event", "reference",
-    "transfer_id", "funding_id", "release", "job", "error",
+    "transfer_id", "funding_id", "release", "job", "error", "kind", "to", "subject", "bytes",
 )
 
 
