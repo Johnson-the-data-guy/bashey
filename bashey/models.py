@@ -131,17 +131,6 @@ class LedgerEntry(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class Receipt(Base):
-    __tablename__ = "receipts"
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
-    transfer_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("transfers.id"), unique=True
-    )
-    body: Mapped[dict] = mapped_column(JSONB)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
 class WebSession(Base):
     """Server-side session. `id` is an HMAC of the cookie token, never the token itself."""
 
@@ -157,13 +146,32 @@ class WebSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
+class LoginEvent(Base):
+    """One row per successful sign-in. Its id is the event the sign-in alert is keyed on."""
+
+    __tablename__ = "login_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    device: Mapped[str] = mapped_column(String(100))  # e.g. "Chrome on Windows"; never the raw UA
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+ALERT_KINDS = ("signin", "transfer", "deposit")
+
+
 class EmailAlert(Base):
-    """One row per (transfer, role). The unique key is what makes alerts at-most-once."""
+    """One row per (kind, event, recipient). The unique key makes alerts at-most-once.
+
+    event_id is a login_events.id (signin), transfers.id (transfer) or fundings.id (deposit).
+    """
 
     __tablename__ = "email_alerts"
     __table_args__ = (
-        UniqueConstraint("transfer_id", "role", name="uq_email_alerts_transfer_role"),
-        CheckConstraint("role IN ('sender', 'recipient')", name="ck_email_alerts_role"),
+        UniqueConstraint("kind", "event_id", "user_id", name="uq_email_alerts_event_user"),
+        CheckConstraint("kind IN ('signin', 'transfer', 'deposit')", name="ck_email_alerts_kind"),
         CheckConstraint(
             "status IN ('pending', 'sending', 'retry', 'sent', 'logged', 'failed', 'unknown')",
             name="ck_email_alerts_status",
@@ -171,8 +179,11 @@ class EmailAlert(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
-    transfer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("transfers.id"))
-    role: Mapped[str] = mapped_column(String(10))
+    kind: Mapped[str] = mapped_column(String(10))
+    event_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE")
+    )
     to_email: Mapped[str] = mapped_column(String(320))
     status: Mapped[str] = mapped_column(String(10), default="pending", server_default="pending")
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
