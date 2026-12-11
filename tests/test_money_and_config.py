@@ -57,7 +57,29 @@ def test_brevo_key_needs_mail_from(monkeypatch):
     with pytest.raises(ConfigError):
         load_settings()
     monkeypatch.setenv("MAIL_FROM", "Bashey <alerts@example.com>")
-    load_settings()
+    with pytest.raises(ConfigError):  # Reply-To needs SUPPORT_EMAIL
+        load_settings()
+    monkeypatch.setenv("SUPPORT_EMAIL", "Bashey Support <support@example.com>")
+    assert load_settings().support_email == "support@example.com"
+
+
+def test_support_email_optional_but_validated(monkeypatch):
+    monkeypatch.delenv("SUPPORT_EMAIL", raising=False)
+    assert load_settings().support_email is None
+    monkeypatch.setenv("SUPPORT_EMAIL", "support")
+    with pytest.raises(ConfigError):
+        load_settings()
+
+
+def test_support_mailto_never_has_full_account_number():
+    from urllib.parse import unquote
+
+    from bashey.support import support_mailto
+
+    href = support_mailto("support@bashey.online", "0123456789")
+    assert href.startswith("mailto:support@bashey.online?subject=")
+    assert unquote(href.split("subject=", 1)[1]) == "Bashey support · account ****6789"
+    assert "0123456789" not in unquote(href) and "012345" not in unquote(href)
 
 
 def test_short_name_and_masking():

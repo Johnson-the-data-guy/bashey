@@ -98,6 +98,16 @@
     check();
   }
 
+  // Profile menu: close on outside click or Escape (opening/closing itself is native <details>).
+  document.querySelectorAll("details[data-menu]").forEach(function (menu) {
+    document.addEventListener("click", function (ev) {
+      if (menu.open && !menu.contains(ev.target)) menu.open = false;
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && menu.open) { menu.open = false; menu.querySelector("summary").focus(); }
+    });
+  });
+
   // Transaction summary sheet (activity page). Without JS, rows are plain links to the receipt.
   var sheet = document.getElementById("sheet");
   if (sheet) {

@@ -187,3 +187,25 @@ def test_activity_groups_filters_and_sheet(app, db, make_user, login):
     assert f"****{b.account_number[-4:]}" in everything and b.account_number not in everything
     for text in ("WAT", "₦0.00", "View receipt", "Download PDF", "Completed"):
         assert text in everything
+
+
+def test_help_and_support_links(settings, migrated, db, make_user, login):
+    from urllib.parse import unquote
+
+    alice, acct = make_user("Alice Ade")
+    with TestClient(build_app(settings, support_email="support@bashey.online")) as client:
+        login(client, alice)
+        for path in ("/home", "/activity"):
+            html = client.get(path).text
+            hrefs = re.findall(r'href="(mailto:[^"]+)"', html)
+            assert hrefs, path
+            for href in hrefs:
+                assert unquote(href) == (f"mailto:support@bashey.online?subject="
+                                         f"Bashey support · account ****{acct.account_number[-4:]}")
+            assert "Help &amp; support" in html
+        assert "Need help?" in client.get("/home").text
+    # Without SUPPORT_EMAIL the links are hidden rather than broken.
+    with TestClient(build_app(settings, support_email=None)) as client:
+        login(client, alice)
+        home = client.get("/home").text
+        assert "mailto:" not in home and "Need help?" not in home and "Sign out" in home

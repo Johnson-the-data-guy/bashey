@@ -11,6 +11,8 @@ import sys
 from dataclasses import dataclass
 from email.utils import parseaddr
 
+from .support import support_address
+
 REQUIRED = (
     "DATABASE_URL",
     "SECRET_KEY",
@@ -50,6 +52,7 @@ class Settings:
     env: str
     trusted_proxies: str
     brevo_api_key: str | None
+    support_email: str | None = None
 
     @property
     def is_dev(self) -> bool:
@@ -76,16 +79,31 @@ def require_env(names: tuple[str, ...] | list[str], process: str) -> None:
         raise ConfigError(msg)
 
 
+def _fail(process: str, problem: str) -> None:
+    msg = f"[bashey] {process} cannot start: {problem}"
+    print(msg, file=sys.stderr, flush=True)
+    raise ConfigError(msg)
+
+
+def check_support_env(process: str) -> str | None:
+    """SUPPORT_EMAIL is optional (the Help & support links are hidden without it), but if set it
+    must be an address. Returns the bare address."""
+    try:
+        return support_address(os.environ.get("SUPPORT_EMAIL"))
+    except ValueError as exc:
+        _fail(process, str(exc))
+
+
 def check_brevo_env(process: str) -> None:
-    """BREVO_API_KEY is optional, but if set Brevo needs MAIL_FROM: a sender verified in
-    Brevo, either "alerts@example.com" or "Bashey <alerts@example.com>"."""
+    """BREVO_API_KEY is optional, but if set Brevo needs MAIL_FROM (the sender of every alert,
+    verified in Brevo: "alerts@example.com" or "Bashey <alerts@example.com>") and SUPPORT_EMAIL
+    (used as Reply-To, so replies to an alert reach people who can answer them)."""
+    check_support_env(process)
     if os.environ.get("BREVO_API_KEY", "").strip():
-        require_env(("MAIL_FROM",), process)
+        require_env(("MAIL_FROM", "SUPPORT_EMAIL"), process)
         _, addr = parseaddr(os.environ["MAIL_FROM"])
         if "@" not in addr:
-            msg = f"[bashey] {process} cannot start: MAIL_FROM must contain an email address"
-            print(msg, file=sys.stderr, flush=True)
-            raise ConfigError(msg)
+            _fail(process, "MAIL_FROM must contain an email address")
 
 
 def load_settings() -> Settings:
@@ -116,4 +134,5 @@ def load_settings() -> Settings:
         env=env.get("ENV", "prod").strip().lower() or "prod",
         trusted_proxies=env.get("TRUSTED_PROXIES", "127.0.0.1").strip() or "127.0.0.1",
         brevo_api_key=env.get("BREVO_API_KEY", "").strip() or None,
+        support_email=check_support_env("web"),
     )

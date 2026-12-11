@@ -1,7 +1,7 @@
 """Background worker: `python -m bashey.worker`.
 
-Reads DATABASE_URL, REDIS_URL, BASE_URL (required); BREVO_API_KEY, MAIL_FROM, LOG_LEVEL
-(optional). Runs RQ queue "alerts" (email alert jobs) with the scheduler on, which RQ needs for
+Reads DATABASE_URL, REDIS_URL, BASE_URL (required); BREVO_API_KEY, MAIL_FROM, SUPPORT_EMAIL,
+LOG_LEVEL (optional; MAIL_FROM and SUPPORT_EMAIL are required when BREVO_API_KEY is set). Runs RQ queue "alerts" (email alert jobs) with the scheduler on, which RQ needs for
 retry backoff. SIGTERM: RQ stops taking jobs, finishes the current one, then exits (warm
 shutdown). A second SIGTERM/SIGINT forces a cold shutdown.
 """

@@ -13,8 +13,11 @@ Guarantees:
 - Without BREVO_API_KEY the email is not sent: we log kind, masked address, subject and size.
   Email bodies are never logged.
 - Emails never contain full account numbers, balances, sign-in links or secrets.
+- MAIL_FROM (e.g. alerts@...) sends every alert; Reply-To is SUPPORT_EMAIL, so a reply to an
+  alert reaches support. The sign-in alert's "contact support" links to the same mailto as the
+  app's Help & support menu.
 
-Reads: DATABASE_URL, BASE_URL (logo + button links), BREVO_API_KEY, MAIL_FROM.
+Reads: DATABASE_URL, BASE_URL (logo + button links), BREVO_API_KEY, MAIL_FROM, SUPPORT_EMAIL.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from .db import get_sessionmaker
 from .models import ALERT_KINDS, Account, EmailAlert, Funding, LoginEvent, Transfer, User
 from .money import format_naira
 from .pdf import render_receipt_pdf
+from .support import support_address, support_mailto, support_subject
 
 log = logging.getLogger("bashey.emails")
 BREVO_URL = "https://api.brevo.com/v3/smtp/email"
@@ -73,6 +77,8 @@ class Email:
     button_label: str
     button_path: str
     extra_line: str = ""
+    extra_link: tuple[str, str] | None = None  # (label, href) shown after extra_line in HTML
+    extra_text: str = ""  # plain-text version of extra_line + link; defaults to extra_line
     attachment: tuple[str, bytes] | None = None
     preheader: str = field(default="")
 
@@ -81,8 +87,23 @@ def _party(name: str, masked: str) -> str:
     return f"{receipts.short_name(name)} · {masked}" if masked else name
 
 
-def compose(db: Session, kind: str, event_id: uuid.UUID, user: User) -> Email | None:
+def _support_line(support_email: str | None, account: Account | None) -> dict:
+    if not support_email:
+        return {"extra_line": "If this wasn't you, contact support."}
+    number = account.account_number if account else None
+    return {
+        "extra_line": "If this wasn't you,",
+        "extra_link": ("contact support", support_mailto(support_email, number)),
+        "extra_text": (f"If this wasn't you, contact support: {support_email} "
+                       f"(subject: {support_subject(number)})"),
+    }
+
+
+def compose(db: Session, kind: str, event_id: uuid.UUID, user: User,
+            support_email: str | None = None) -> Email | None:
     """Build the email for one recipient, or None if the event doesn't involve them."""
+    account = db.scalar(select(Account).where(Account.user_id == user.id))
+
     if kind == "signin":
         ev = db.get(LoginEvent, event_id)
         if ev is None or ev.user_id != user.id:
@@ -92,11 +113,10 @@ def compose(db: Session, kind: str, event_id: uuid.UUID, user: User) -> Email | 
             title="New sign-in to Bashey",
             subtitle="Your Bashey account was just signed in to.",
             details=[("Time", receipts.lagos_time(ev.created_at)), ("Device", ev.device)],
-            extra_line="If this wasn't you, contact support.",
             button_label="View activity", button_path="/activity",
+            **_support_line(support_email, account),
         )
 
-    account = db.scalar(select(Account).where(Account.user_id == user.id))
     if account is None:
         return None
 
@@ -150,7 +170,8 @@ def render(email: Email, base_url: str) -> tuple[str, str]:
 # --------------------------------------------------------------------------- sending
 
 def _send_brevo(api_key: str, mail_from: str, to_email: str, to_name: str, subject: str,
-                html: str, text: str, attachment: tuple[str, bytes] | None) -> str:
+                html: str, text: str, attachment: tuple[str, bytes] | None,
+                reply_to: str | None = None) -> str:
     """Returns Brevo's messageId. Raises RetryableEmailError / TimeoutError / RuntimeError."""
     from_name, from_addr = parseaddr(mail_from)
     payload = {
@@ -160,6 +181,8 @@ def _send_brevo(api_key: str, mail_from: str, to_email: str, to_name: str, subje
         "htmlContent": html,
         "textContent": text,
     }
+    if reply_to:
+        payload["replyTo"] = {"email": reply_to, "name": "Bashey Support"}
     if attachment:
         payload["attachment"] = [{"name": attachment[0],
                                   "content": base64.b64encode(attachment[1]).decode()}]
@@ -189,11 +212,15 @@ def send_alert(kind: str, event_id: str, user_id: str, database_url: str | None 
     key = (EmailAlert.kind == kind, EmailAlert.event_id == eid, EmailAlert.user_id == uid)
     meta = {"kind": kind, "event": event_id, "job": "send_alert"}
     Session = get_sessionmaker(url)
+    try:
+        support_email = support_address(os.environ.get("SUPPORT_EMAIL"))
+    except ValueError:  # checked at startup; never block an alert on it
+        support_email = None
 
     # 1. Create the row if needed and try to claim it, committed before talking to Brevo.
     with Session() as db:
         user = db.get(User, uid)
-        email = compose(db, kind, eid, user) if user else None
+        email = compose(db, kind, eid, user, support_email) if user else None
         if email is None:
             log.warning("alert skipped: event not found for this user", extra=meta)
             return "missing"
@@ -227,7 +254,8 @@ def send_alert(kind: str, event_id: str, user_id: str, database_url: str | None 
     else:
         try:
             message_id = _send_brevo(api_key, os.environ.get("MAIL_FROM", ""), to_email, to_name,
-                                     email.subject, html, text, email.attachment)
+                                     email.subject, html, text, email.attachment,
+                                     reply_to=support_email)
             status = "sent"
         except RetryableEmailError as exc:
             status, error, retry = "retry", str(exc), True

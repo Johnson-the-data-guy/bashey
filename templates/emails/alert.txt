@@ -8,7 +8,7 @@ BASHEY
 {% endfor %}
 {% if e.extra_line %}
 
-{{ e.extra_line }}
+{{ e.extra_text or e.extra_line }}
 {% endif %}
 
 {{ e.button_label }}: {{ base_url }}{{ e.button_path }}

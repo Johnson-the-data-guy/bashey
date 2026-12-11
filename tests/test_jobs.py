@@ -2,6 +2,7 @@
 
 import base64
 import re
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -39,6 +40,7 @@ class FakeBrevo:
 def brevo(monkeypatch):
     monkeypatch.setenv("BREVO_API_KEY", "xkeysib-test")
     monkeypatch.setenv("MAIL_FROM", "Bashey Alerts <alerts@example.com>")
+    monkeypatch.setenv("SUPPORT_EMAIL", "support@example.com")
     fake = FakeBrevo()
     monkeypatch.setattr(emails.httpx, "post", fake)
     return fake
@@ -73,6 +75,7 @@ def test_duplicate_transfer_jobs_send_one_email_per_recipient(settings, db, pair
     assert subjects == ["You received ₦5,000.00 from Johnson A.", "You sent ₦5,000.00 to Ada O."]
     for m in brevo.sent:
         assert m["sender"] == {"name": "Bashey Alerts", "email": "alerts@example.com"}
+        assert m["replyTo"] == {"email": "support@example.com", "name": "Bashey Support"}
         assert m["textContent"] and m["htmlContent"]
         pdf = base64.b64decode(m["attachment"][0]["content"])
         assert pdf.startswith(b"%PDF") and m["attachment"][0]["name"].endswith(".pdf")
@@ -95,6 +98,7 @@ def test_duplicate_deposit_jobs_send_one_email(settings, db, make_user, brevo):
     assert len(brevo.sent) == 1
     assert brevo.sent[0]["subject"] == "₦10,000.00 added to your wallet"
     assert "attachment" in brevo.sent[0]
+    assert all(m["replyTo"]["email"] == "support@example.com" for m in brevo.sent)
 
 
 def test_alert_refused_for_someone_not_on_the_event(settings, db, pair, make_user, brevo):
@@ -116,7 +120,15 @@ def test_login_sends_exactly_one_signin_alert(app, db, brevo, monkeypatch):
     msg = brevo.sent[0]
     assert msg["subject"] == "New sign-in to Bashey" and msg["to"][0]["email"] == "tolu@example.com"
     assert "Safari on iPhone" in msg["textContent"]
-    assert "If this wasn't you, contact support." in msg["textContent"]
+    acct = ledger.account_for_user(db, db.scalar(select(LoginEvent)).user_id)
+    subject = f"Bashey support · account ****{acct.account_number[-4:]}"
+    assert f"If this wasn't you, contact support: support@example.com (subject: {subject})" \
+        in msg["textContent"]
+    links = [unquote(h) for h in re.findall(r'href="(mailto:[^"]+)"', msg["htmlContent"])]
+    assert links == [f"mailto:support@example.com?subject={subject}"]
+    assert acct.account_number not in msg["htmlContent"] + msg["textContent"]
+    assert msg["sender"]["email"] == "alerts@example.com"
+    assert msg["replyTo"]["email"] == "support@example.com"
     assert "attachment" not in msg
     # Re-running the same job (e.g. RQ retry after a crash) doesn't send again.
     event = db.scalar(select(LoginEvent))

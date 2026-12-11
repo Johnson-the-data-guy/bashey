@@ -123,4 +123,12 @@
     {% endfor %}
   </div>
 </section>
+
+{% if support_href %}
+<p class="mt-8 text-center text-sm muted">
+  <a href="{{ support_href }}" class="inline-flex items-center gap-1.5 font-medium hover:text-ink dark:hover:text-white">
+    <i data-lucide="life-buoy" class="h-4 w-4"></i>Need help?
+  </a>
+</p>
+{% endif %}
 {% endblock %}

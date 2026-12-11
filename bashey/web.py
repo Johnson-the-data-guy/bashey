@@ -32,6 +32,7 @@ from .ledger import LAGOS, TransferError
 from .models import Account, Funding, LoginEvent, Transfer, User, WebSession
 from .money import MAX_AMOUNT_KOBO, AmountError, format_naira, parse_naira
 from .pdf import render_receipt_pdf
+from .support import support_mailto
 
 log = logging.getLogger("bashey.web")
 ROOT = Path(__file__).resolve().parent.parent
@@ -140,6 +141,9 @@ def render(ctx: Ctx, name: str, status_code: int = 200, **context) -> Response:
         "csrf_token": ctx.session.csrf_token if ctx.session else "",
         "paystack_enabled": ctx.settings.paystack_enabled,
         "nonce": ctx.request.state.csp_nonce,
+        "support_href": (support_mailto(ctx.settings.support_email,
+                                        ctx.account.account_number if ctx.account else None)
+                         if ctx.settings.support_email else None),
     }
     return templates.TemplateResponse(ctx.request, name, {**base, **context},
                                       status_code=status_code)
