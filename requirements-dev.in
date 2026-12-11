@@ -1,0 +1,4 @@
+# Test/dev tools. Pin with: pip-compile --strip-extras requirements-dev.in
+-c requirements.txt
+pytest
+pip-tools

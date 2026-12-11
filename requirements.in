@@ -1,0 +1,14 @@
+# Runtime dependencies. Pin with: pip-compile --strip-extras requirements.in
+fastapi
+uvicorn[standard]
+gunicorn
+jinja2
+python-multipart
+sqlalchemy>=2
+psycopg[binary]
+alembic
+authlib
+httpx
+httpx2  # Authlib's preferred HTTP client (plain httpx is deprecated there)
+redis
+rq
