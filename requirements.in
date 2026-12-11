@@ -12,3 +12,4 @@ httpx
 httpx2  # Authlib's preferred HTTP client (plain httpx is deprecated there)
 redis
 rq
+reportlab  # receipt PDFs, generated on demand (pure-Python wheels)
