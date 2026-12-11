@@ -1,0 +1,117 @@
+"""Paystack webhook: signature check and idempotent crediting."""
+
+import hashlib
+import hmac
+import json
+import threading
+
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+
+from bashey import ledger
+from bashey.models import Funding, LedgerEntry
+
+from .conftest import needs_db
+
+pytestmark = needs_db
+SECRET = "sk_test_dummy"  # matches conftest PAYSTACK_SECRET_KEY
+
+
+def signed(payload: dict, secret: str = SECRET) -> tuple[bytes, dict]:
+    raw = json.dumps(payload).encode()
+    sig = hmac.new(secret.encode(), raw, hashlib.sha512).hexdigest()
+    return raw, {"x-paystack-signature": sig, "content-type": "application/json"}
+
+
+def charge(reference: str, amount: int, currency: str = "NGN") -> dict:
+    return {"event": "charge.success",
+            "data": {"reference": reference, "amount": amount, "currency": currency,
+                     "status": "success"}}
+
+
+def pending_funding(db, account, amount):
+    return ledger.create_funding(db, account_id=account.id, amount_kobo=amount, provider="paystack")
+
+
+def test_rejects_bad_signature(app, db, make_user):
+    _, acc = make_user()
+    f = pending_funding(db, acc, 50_000)
+    raw, headers = signed(charge(f.reference, 50_000), secret="sk_test_wrong")
+    with TestClient(app) as client:
+        assert client.post("/webhooks/paystack", content=raw, headers=headers).status_code == 401
+        no_sig = {"content-type": "application/json"}
+        assert client.post("/webhooks/paystack", content=raw, headers=no_sig).status_code == 401
+        # Valid signature but body tampered after signing
+        raw2, headers2 = signed(charge(f.reference, 50_000))
+        tampered = raw2.replace(b"50000", b"99999")
+        assert client.post("/webhooks/paystack", content=tampered, headers=headers2).status_code == 401
+    db.refresh(acc)
+    assert acc.balance_kobo == 0
+    assert db.get(Funding, f.id).status == "pending"
+
+
+def test_credits_once_for_repeated_reference(app, db, make_user):
+    _, acc = make_user()
+    f = pending_funding(db, acc, 50_000)
+    raw, headers = signed(charge(f.reference, 50_000))
+    with TestClient(app) as client:
+        first = client.post("/webhooks/paystack", content=raw, headers=headers)
+        second = client.post("/webhooks/paystack", content=raw, headers=headers)
+    assert first.json() == {"status": "credited"}
+    assert second.json() == {"status": "duplicate"}
+    db.refresh(acc)
+    assert acc.balance_kobo == 50_000
+    assert db.scalar(select(func.count()).select_from(LedgerEntry)
+                     .where(LedgerEntry.funding_id == f.id)) == 2  # one debit + one credit
+
+
+def test_concurrent_duplicate_webhooks_credit_once(app, db, make_user):
+    _, acc = make_user()
+    f = pending_funding(db, acc, 20_000)
+    raw, headers = signed(charge(f.reference, 20_000))
+    statuses = []
+    barrier = threading.Barrier(6)
+
+    with TestClient(app) as client:
+        def hit():
+            barrier.wait()
+            statuses.append(client.post("/webhooks/paystack", content=raw, headers=headers).json()["status"])
+
+        threads = [threading.Thread(target=hit) for _ in range(6)]
+        [t.start() for t in threads]
+        [t.join(timeout=30) for t in threads]
+    assert sorted(statuses) == ["credited"] + ["duplicate"] * 5
+    db.refresh(acc)
+    assert acc.balance_kobo == 20_000
+
+
+def test_amount_mismatch_not_credited(app, db, make_user):
+    _, acc = make_user()
+    f = pending_funding(db, acc, 50_000)
+    raw, headers = signed(charge(f.reference, 5_000_000))
+    with TestClient(app) as client:
+        assert client.post("/webhooks/paystack", content=raw, headers=headers).json() == {"status": "mismatch"}
+    db.refresh(acc)
+    assert acc.balance_kobo == 0
+
+
+def test_unknown_reference_and_other_events_ignored(app, db, make_user):
+    raw, headers = signed(charge("BSH-F-NOPE", 100))
+    raw2, headers2 = signed({"event": "transfer.success", "data": {}})
+    with TestClient(app) as client:
+        assert client.post("/webhooks/paystack", content=raw, headers=headers).json() == {"status": "unknown"}
+        assert client.post("/webhooks/paystack", content=raw2, headers=headers2).json() == {"status": "ignored"}
+
+
+def test_callback_page_never_credits(app, db, make_user, login, monkeypatch):
+    user, acc = make_user()
+    f = pending_funding(db, acc, 50_000)
+    from bashey import paystack
+
+    monkeypatch.setattr(paystack, "verify", lambda secret, ref: "success")  # Paystack says paid…
+    with TestClient(app) as client:
+        login(client, user)
+        page = client.get(f"/fund/callback?reference={f.reference}")
+    assert page.status_code == 200 and "Confirming payment" in page.text
+    db.refresh(acc)
+    assert acc.balance_kobo == 0  # …but only the signed webhook moves money
