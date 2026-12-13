@@ -29,18 +29,20 @@ _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
 
 
 def _csp(nonce: str) -> str:
-    return "; ".join([
-        "default-src 'self'",
-        f"script-src 'self' 'nonce-{nonce}' https://cdn.tailwindcss.com https://unpkg.com",
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",  # Tailwind CDN injects <style>
-        "font-src https://fonts.gstatic.com",
-        "img-src 'self' data:",
-        "connect-src 'self'",
-        "form-action 'self' https://checkout.paystack.com",  # POST /fund redirects to Paystack
-        "frame-ancestors 'none'",
-        "base-uri 'none'",
-        "object-src 'none'",
-    ])
+    return "; ".join(
+        [
+            "default-src 'self'",
+            f"script-src 'self' 'nonce-{nonce}' https://cdn.tailwindcss.com https://unpkg.com",
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",  # Tailwind CDN injects <style>
+            "font-src https://fonts.gstatic.com",
+            "img-src 'self' data:",
+            "connect-src 'self'",
+            "form-action 'self' https://checkout.paystack.com",  # POST /fund redirects to Paystack
+            "frame-ancestors 'none'",
+            "base-uri 'none'",
+            "object-src 'none'",
+        ]
+    )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -92,13 +94,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return response
         finally:
             # Path only: query strings can carry OAuth codes and payment references.
-            log.info("request", extra={
-                "method": request.method,
-                "path": request.url.path,
-                "status": status,
-                "duration_ms": round((time.perf_counter() - start) * 1000, 1),
-                "client_ip": request.client.host if request.client else None,
-            })
+            log.info(
+                "request",
+                extra={
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status": status,
+                    "duration_ms": round((time.perf_counter() - start) * 1000, 1),
+                    "client_ip": request.client.host if request.client else None,
+                },
+            )
             request_id_var.reset(token)
 
     @app.get("/health", include_in_schema=False)
@@ -125,7 +130,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except Exception as exc:
                 ok, checks["redis"] = False, "unreachable"
                 log.warning("ready: redis unreachable", extra={"error": type(exc).__name__})
-        body = {"status": "ok" if ok else "unavailable", "release": settings.release, "checks": checks}
+        body = {
+            "status": "ok" if ok else "unavailable",
+            "release": settings.release,
+            "checks": checks,
+        }
         return JSONResponse(body, status_code=200 if ok else 503)
 
     @app.exception_handler(LoginRequired)

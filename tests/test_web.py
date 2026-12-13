@@ -26,14 +26,25 @@ def test_landing_and_login_required(app):
 
 
 def test_google_login_creates_user_and_account(app, db, monkeypatch):
-    monkeypatch.setattr(google_oauth, "finish", lambda settings, code, code_verifier: {
-        "sub": "g-123", "email": "tolu@example.com", "email_verified": True, "name": "Tolu Bello"})
+    monkeypatch.setattr(
+        google_oauth,
+        "finish",
+        lambda settings, code, code_verifier: {
+            "sub": "g-123",
+            "email": "tolu@example.com",
+            "email_verified": True,
+            "name": "Tolu Bello",
+        },
+    )
     ua = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36"}
     with TestClient(app, follow_redirects=False, headers=ua) as client:
         start = client.get("/auth/google/login")
         assert start.status_code == 302 and "accounts.google.com" in start.headers["location"]
         state = re.search(r"state=([^&]+)", start.headers["location"]).group(1)
-        assert client.get("/auth/google/callback?code=c&state=WRONG").headers["location"] == "/?error=state"
+        assert (
+            client.get("/auth/google/callback?code=c&state=WRONG").headers["location"]
+            == "/?error=state"
+        )
         # state is single-use per session, so log in again for the real callback
         start = client.get("/auth/google/login")
         state = re.search(r"state=([^&]+)", start.headers["location"]).group(1)
@@ -44,7 +55,10 @@ def test_google_login_creates_user_and_account(app, db, monkeypatch):
     user = db.scalar(select(User).where(User.google_sub == "g-123"))
     assert user is not None
     assert re.search(r">\d{10}<", home.text)  # account number shown
-    assert db.scalar(select(LoginEvent.device).where(LoginEvent.user_id == user.id)) == "Chrome on Windows"
+    assert (
+        db.scalar(select(LoginEvent.device).where(LoginEvent.user_id == user.id))
+        == "Chrome on Windows"
+    )
 
 
 def test_send_flow_and_double_submit(app, db, make_user, login):
@@ -52,21 +66,35 @@ def test_send_flow_and_double_submit(app, db, make_user, login):
     _, b = make_user("Bola Eze")
     with TestClient(app, follow_redirects=False) as client:
         csrf = login(client, alice)
-        assert client.get(f"/send/lookup?account={b.account_number}").json() == {"found": True, "name": "Bola Eze"}
+        assert client.get(f"/send/lookup?account={b.account_number}").json() == {
+            "found": True,
+            "name": "Bola Eze",
+        }
         assert client.get("/send/lookup?account=9999999999").json()["found"] is False
         assert "Bola Eze" in client.get(f"/send/amount?account={b.account_number}").text
-        review = client.post("/send/review", data={"csrf_token": csrf, "account": b.account_number,
-                                                   "amount": "250.50", "note": "suya"})
+        review = client.post(
+            "/send/review",
+            data={
+                "csrf_token": csrf,
+                "account": b.account_number,
+                "amount": "250.50",
+                "note": "suya",
+            },
+        )
         assert review.status_code == 200 and "₦250.50" in review.text
-        form = {k: _hidden(review.text, k) for k in
-                ("csrf_token", "account", "amount_kobo", "note", "idempotency_key")}
+        form = {
+            k: _hidden(review.text, k)
+            for k in ("csrf_token", "account", "amount_kobo", "note", "idempotency_key")
+        }
         assert form["amount_kobo"] == "25050"
         first = client.post("/send/confirm", data=form)
         second = client.post("/send/confirm", data=form)  # double click / retry
         assert first.status_code == 303
         assert first.headers["location"] == second.headers["location"]
         success = client.get(first.headers["location"])
-        assert success.status_code == 200 and "₦250.50" in success.text and "Bola Eze" in success.text
+        assert (
+            success.status_code == 200 and "₦250.50" in success.text and "Bola Eze" in success.text
+        )
     db.refresh(a)
     db.refresh(b)
     assert a.balance_kobo == 100_000 - 25_050 and b.balance_kobo == 25_050
@@ -74,7 +102,8 @@ def test_send_flow_and_double_submit(app, db, make_user, login):
     # Inline jobs (no REDIS_URL, no BREVO_API_KEY): one transfer alert per party, logged.
     alerts = db.scalars(select(EmailAlert)).all()
     assert sorted((e.kind, e.user_id, e.status) for e in alerts) == sorted(
-        [("transfer", a.user_id, "logged"), ("transfer", b.user_id, "logged")])
+        [("transfer", a.user_id, "logged"), ("transfer", b.user_id, "logged")]
+    )
 
 
 def test_send_rejections_through_ui(app, make_user, login):
@@ -82,15 +111,28 @@ def test_send_rejections_through_ui(app, make_user, login):
     _, b = make_user("Bola Eze")
     with TestClient(app, follow_redirects=False) as client:
         csrf = login(client, alice)
-        r = client.post("/send/review", data={"csrf_token": csrf, "account": b.account_number, "amount": "50"})
+        r = client.post(
+            "/send/review", data={"csrf_token": csrf, "account": b.account_number, "amount": "50"}
+        )
         assert r.status_code == 422 and "Insufficient balance" in r.text
-        r = client.post("/send/review", data={"csrf_token": csrf, "account": a.account_number, "amount": "5"})
+        r = client.post(
+            "/send/review", data={"csrf_token": csrf, "account": a.account_number, "amount": "5"}
+        )
         assert r.status_code == 422 and "your own account" in r.text
-        r = client.post("/send/review", data={"csrf_token": csrf, "account": b.account_number, "amount": "-5"})
+        r = client.post(
+            "/send/review", data={"csrf_token": csrf, "account": b.account_number, "amount": "-5"}
+        )
         assert r.status_code == 422
-        r = client.post("/send/confirm", data={"csrf_token": csrf, "account": b.account_number,
-                                               "amount_kobo": "500000", "note": "",
-                                               "idempotency_key": "k" * 32})
+        r = client.post(
+            "/send/confirm",
+            data={
+                "csrf_token": csrf,
+                "account": b.account_number,
+                "amount_kobo": "500000",
+                "note": "",
+                "idempotency_key": "k" * 32,
+            },
+        )
         assert r.status_code == 422 and "Insufficient balance" in r.text
 
 
@@ -101,8 +143,15 @@ def test_csrf_required(app, make_user, login):
         login(client, alice)
         r = client.post("/send/review", data={"account": b.account_number, "amount": "5"})
         assert r.status_code == 403
-        r = client.post("/send/confirm", data={"csrf_token": "forged", "account": b.account_number,
-                                               "amount_kobo": "100", "idempotency_key": "k" * 32})
+        r = client.post(
+            "/send/confirm",
+            data={
+                "csrf_token": "forged",
+                "account": b.account_number,
+                "amount_kobo": "100",
+                "idempotency_key": "k" * 32,
+            },
+        )
         assert r.status_code == 403
         assert client.post("/logout", data={}).status_code == 403
 
@@ -113,8 +162,14 @@ def test_users_only_see_their_own_transfers(app, db, make_user, login):
     alice, a = make_user("Alice", balance_kobo=10_000)
     _, b = make_user("Bola")
     eve, _ = make_user("Eve")
-    t = ledger.make_transfer(db, sender_account_id=a.id, recipient_account_number=b.account_number,
-                             amount_kobo=100, note="private", idempotency_key="x" * 16).transfer
+    t = ledger.make_transfer(
+        db,
+        sender_account_id=a.id,
+        recipient_account_number=b.account_number,
+        amount_kobo=100,
+        note="private",
+        idempotency_key="x" * 16,
+    ).transfer
     with TestClient(app, follow_redirects=False) as client:
         login(client, eve)
         assert client.get(f"/send/success/{t.reference}").status_code == 404
@@ -132,8 +187,15 @@ def test_pages_render(app, make_user, login):
             assert r.status_code == 200, path
             assert "Test mode · no real money" in r.text
         home = client.get("/home").text
-        for text in ("Available balance", "Finish setting up", "This month", "Recent transactions",
-                     "More from Bashey", "Virtual cards", "Coming soon"):
+        for text in (
+            "Available balance",
+            "Finish setting up",
+            "This month",
+            "Recent transactions",
+            "More from Bashey",
+            "Virtual cards",
+            "Coming soon",
+        ):
             assert text in home
 
 
@@ -171,10 +233,16 @@ def test_simulated_funding_when_paystack_unset(settings, migrated, db, make_user
 def test_activity_groups_filters_and_sheet(app, db, make_user, login):
     from bashey import ledger
 
-    alice, a = make_user("Alice Ade", balance_kobo=10_000)   # one deposit
+    alice, a = make_user("Alice Ade", balance_kobo=10_000)  # one deposit
     _, b = make_user("Bola Eze")
-    ledger.make_transfer(db, sender_account_id=a.id, recipient_account_number=b.account_number,
-                         amount_kobo=2_500, note="suya", idempotency_key="s" * 16)
+    ledger.make_transfer(
+        db,
+        sender_account_id=a.id,
+        recipient_account_number=b.account_number,
+        amount_kobo=2_500,
+        note="suya",
+        idempotency_key="s" * 16,
+    )
     with TestClient(app) as client:
         login(client, alice)
         everything = client.get("/activity").text
@@ -200,8 +268,10 @@ def test_help_and_support_links(settings, migrated, db, make_user, login):
             hrefs = re.findall(r'href="(mailto:[^"]+)"', html)
             assert hrefs, path
             for href in hrefs:
-                assert unquote(href) == (f"mailto:support@bashey.online?subject="
-                                         f"Bashey support · account ****{acct.account_number[-4:]}")
+                assert unquote(href) == (
+                    f"mailto:support@bashey.online?subject="
+                    f"Bashey support · account ****{acct.account_number[-4:]}"
+                )
             assert "Help &amp; support" in html
         assert "Need help?" in client.get("/home").text
     # Without SUPPORT_EMAIL the links are hidden rather than broken.

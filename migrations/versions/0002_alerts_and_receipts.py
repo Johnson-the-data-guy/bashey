@@ -30,8 +30,12 @@ def upgrade() -> None:
     op.create_table(
         "login_events",
         sa.Column("id", UUID(as_uuid=True), primary_key=True),
-        sa.Column("user_id", UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="CASCADE"),
-                  nullable=False),
+        sa.Column(
+            "user_id",
+            UUID(as_uuid=True),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("device", sa.String(100), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=NOW),
     )
@@ -42,8 +46,12 @@ def upgrade() -> None:
         sa.Column("id", UUID(as_uuid=True), primary_key=True),
         sa.Column("kind", sa.String(10), nullable=False),
         sa.Column("event_id", UUID(as_uuid=True), nullable=False),
-        sa.Column("user_id", UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="CASCADE"),
-                  nullable=False),
+        sa.Column(
+            "user_id",
+            UUID(as_uuid=True),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("to_email", sa.String(320), nullable=False),
         sa.Column("status", sa.String(10), nullable=False, server_default="pending"),
         sa.Column("attempts", sa.Integer, nullable=False, server_default="0"),
@@ -53,7 +61,9 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=NOW),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=NOW),
         sa.UniqueConstraint("kind", "event_id", "user_id", name="uq_email_alerts_event_user"),
-        sa.CheckConstraint("kind IN ('signin', 'transfer', 'deposit')", name="ck_email_alerts_kind"),
+        sa.CheckConstraint(
+            "kind IN ('signin', 'transfer', 'deposit')", name="ck_email_alerts_kind"
+        ),
         sa.CheckConstraint(STATUS_CHECK, name="ck_email_alerts_status"),
     )
 
@@ -82,8 +92,13 @@ def downgrade() -> None:
     op.create_table(
         "receipts",
         sa.Column("id", UUID(as_uuid=True), primary_key=True),
-        sa.Column("transfer_id", UUID(as_uuid=True), sa.ForeignKey("transfers.id"),
-                  nullable=False, unique=True),
+        sa.Column(
+            "transfer_id",
+            UUID(as_uuid=True),
+            sa.ForeignKey("transfers.id"),
+            nullable=False,
+            unique=True,
+        ),
         sa.Column("body", JSONB, nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=NOW),
     )

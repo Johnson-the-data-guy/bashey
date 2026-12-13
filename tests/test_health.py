@@ -22,8 +22,11 @@ def test_ready_503_when_database_unreachable(settings):
 
 
 def test_ready_503_when_redis_unreachable(settings):
-    app = build_app(settings, database_url="postgresql+psycopg://x:y@127.0.0.1:1/none",
-                    redis_url="redis://127.0.0.1:1/0")
+    app = build_app(
+        settings,
+        database_url="postgresql+psycopg://x:y@127.0.0.1:1/none",
+        redis_url="redis://127.0.0.1:1/0",
+    )
     with TestClient(app) as client:
         r = client.get("/ready")
     assert r.status_code == 503
@@ -59,6 +62,7 @@ def test_forwarded_headers_only_from_trusted_proxy(settings):
             return {"ip": request.client.host, "scheme": request.url.scheme}
 
         with TestClient(app) as client:
-            r = client.get("/_whoami", headers={"X-Forwarded-For": "203.0.113.9",
-                                                "X-Forwarded-Proto": "https"})
+            r = client.get(
+                "/_whoami", headers={"X-Forwarded-For": "203.0.113.9", "X-Forwarded-Proto": "https"}
+            )
         assert r.json()["ip"] == expect

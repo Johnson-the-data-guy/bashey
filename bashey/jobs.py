@@ -14,7 +14,7 @@ from functools import lru_cache
 
 log = logging.getLogger("bashey.jobs")
 QUEUE_NAME = "alerts"
-EMAIL_RETRY = dict(max=4, interval=[10, 60, 300, 900])  # Brevo 429/5xx/unreachable
+EMAIL_RETRY = dict(max=4, interval=[10, 60, 300, 900])  # Brevo unreachable, 429, 5xx or 4xx
 
 Alert = tuple[str, uuid.UUID, uuid.UUID]  # (kind, event_id, user_id)
 
@@ -41,12 +41,19 @@ def dispatch_alerts(alerts: list[Alert], *, database_url: str, redis_url: str | 
 
             queue = Queue(QUEUE_NAME, connection=_redis(redis_url))
             for kind, event_id, user_id in jobs:
-                queue.enqueue(send_alert, kind, event_id, user_id,
-                              job_id=f"alert-{kind}-{event_id}-{user_id}",
-                              retry=Retry(**EMAIL_RETRY))
+                queue.enqueue(
+                    send_alert,
+                    kind,
+                    event_id,
+                    user_id,
+                    job_id=f"alert-{kind}-{event_id}-{user_id}",
+                    retry=Retry(**EMAIL_RETRY),
+                )
             return
         except Exception as exc:
-            log.warning("enqueue failed, sending alerts inline", extra={"error": type(exc).__name__})
+            log.warning(
+                "enqueue failed, sending alerts inline", extra={"error": type(exc).__name__}
+            )
     for kind, event_id, user_id in jobs:
         try:
             send_alert(kind, event_id, user_id, database_url=database_url)

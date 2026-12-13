@@ -7,16 +7,25 @@ from bashey.config import ConfigError, load_settings
 from bashey.money import AmountError, format_naira, parse_naira
 
 
-@pytest.mark.parametrize("raw,kobo", [
-    ("1", 100), ("1500", 150_000), ("1,500.50", 150_050), ("0.01", 1), ("₦2,000", 200_000),
-    ("10000000", 1_000_000_000),
-])
+@pytest.mark.parametrize(
+    "raw,kobo",
+    [
+        ("1", 100),
+        ("1500", 150_000),
+        ("1,500.50", 150_050),
+        ("0.01", 1),
+        ("₦2,000", 200_000),
+        ("10000000", 1_000_000_000),
+    ],
+)
 def test_parse_naira(raw, kobo):
     assert parse_naira(raw) == kobo
     assert isinstance(parse_naira(raw), int)
 
 
-@pytest.mark.parametrize("raw", ["", "0", "0.00", "-5", "1.234", "abc", "1e3", "10000000.01", "NaN"])
+@pytest.mark.parametrize(
+    "raw", ["", "0", "0.00", "-5", "1.234", "abc", "1e3", "10000000.01", "NaN"]
+)
 def test_parse_naira_rejects(raw):
     with pytest.raises(AmountError):
         parse_naira(raw)
@@ -91,13 +100,28 @@ def test_short_name_and_masking():
     assert mask_account("1234567890") == "****7890"
 
 
-@pytest.mark.parametrize("ua,label", [
-    ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "Chrome on Windows"),
-    ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1", "Safari on iPhone"),
-    ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0", "Edge on Windows"),
-    ("Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0", "Firefox on Linux"),
-    ("", "Unknown device"),
-])
+@pytest.mark.parametrize(
+    "ua,label",
+    [
+        (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+            "Chrome on Windows",
+        ),
+        (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
+            "Safari on iPhone",
+        ),
+        (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0",
+            "Edge on Windows",
+        ),
+        (
+            "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+            "Firefox on Linux",
+        ),
+        ("", "Unknown device"),
+    ],
+)
 def test_device_label(ua, label):
     from bashey.useragent import describe
 

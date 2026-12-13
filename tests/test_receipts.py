@@ -15,8 +15,14 @@ def setup(db, make_user):
     alice, a = make_user("Alice Ade", balance_kobo=100_000)
     bola, b = make_user("Bola Eze")
     eve, _ = make_user("Eve Stranger")
-    t = ledger.make_transfer(db, sender_account_id=a.id, recipient_account_number=b.account_number,
-                             amount_kobo=12_345, note="suya", idempotency_key="r" * 16).transfer
+    t = ledger.make_transfer(
+        db,
+        sender_account_id=a.id,
+        recipient_account_number=b.account_number,
+        amount_kobo=12_345,
+        note="suya",
+        idempotency_key="r" * 16,
+    ).transfer
     deposit = ledger.activity(db, a.id, kind="deposits")[0].reference
     db.commit()
     return alice, a, bola, b, eve, t.reference, deposit
@@ -29,8 +35,17 @@ def test_receipt_visible_to_both_parties(app, setup, login):
             login(client, user)
             r = client.get(f"/receipts/{ref}")
         assert r.status_code == 200
-        for text in ("Transaction receipt", "Completed", "₦123.45", "suya", "₦0.00", "WAT",
-                     f"****{a.account_number[-4:]}", f"****{b.account_number[-4:]}", "Download PDF"):
+        for text in (
+            "Transaction receipt",
+            "Completed",
+            "₦123.45",
+            "suya",
+            "₦0.00",
+            "WAT",
+            f"****{a.account_number[-4:]}",
+            f"****{b.account_number[-4:]}",
+            "Download PDF",
+        ):
             assert text in r.text, text
         assert a.account_number not in r.text and b.account_number not in r.text
 
@@ -48,8 +63,13 @@ def test_receipt_404_for_anyone_not_on_the_transaction(app, setup, login):
     alice, _, bola, _, eve, ref, deposit = setup
     with TestClient(app) as client:
         login(client, eve)
-        for path in (f"/receipts/{ref}", f"/receipts/{ref}.pdf",
-                     f"/receipts/{deposit}", f"/receipts/{deposit}.pdf", "/receipts/BSH-T-NOPE"):
+        for path in (
+            f"/receipts/{ref}",
+            f"/receipts/{ref}.pdf",
+            f"/receipts/{deposit}",
+            f"/receipts/{deposit}.pdf",
+            "/receipts/BSH-T-NOPE",
+        ):
             assert client.get(path).status_code == 404, path
         login(client, bola)  # Bola was on the transfer, but not on Alice's deposit
         assert client.get(f"/receipts/{deposit}").status_code == 404

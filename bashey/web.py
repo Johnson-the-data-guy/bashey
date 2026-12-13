@@ -42,6 +42,7 @@ router = APIRouter()
 
 # --------------------------------------------------------------------------- template helpers
 
+
 def _local(dt: datetime) -> datetime:
     return dt.astimezone(LAGOS)
 
@@ -77,13 +78,20 @@ def day_label(dt: datetime) -> str:
     return f"{local.day} {local:%b}" + ("" if local.year == today.year else f" {local.year}")
 
 
-templates.env.filters.update(naira=format_naira, when=fmt_time, when_full=fmt_full_time,
-                             initials=initials, first_name=first_name,
-                             mask=receipts.mask_account, clock=lambda dt: f"{_local(dt):%H:%M}",
-                             lagos=receipts.lagos_time)
+templates.env.filters.update(
+    naira=format_naira,
+    when=fmt_time,
+    when_full=fmt_full_time,
+    initials=initials,
+    first_name=first_name,
+    mask=receipts.mask_account,
+    clock=lambda dt: f"{_local(dt):%H:%M}",
+    lagos=receipts.lagos_time,
+)
 
 
 # --------------------------------------------------------------------------- request context
+
 
 class LoginRequired(Exception):
     pass
@@ -141,35 +149,49 @@ def render(ctx: Ctx, name: str, status_code: int = 200, **context) -> Response:
         "csrf_token": ctx.session.csrf_token if ctx.session else "",
         "paystack_enabled": ctx.settings.paystack_enabled,
         "nonce": ctx.request.state.csp_nonce,
-        "support_href": (support_mailto(ctx.settings.support_email,
-                                        ctx.account.account_number if ctx.account else None)
-                         if ctx.settings.support_email else None),
+        "support_href": (
+            support_mailto(
+                ctx.settings.support_email, ctx.account.account_number if ctx.account else None
+            )
+            if ctx.settings.support_email
+            else None
+        ),
     }
-    return templates.TemplateResponse(ctx.request, name, {**base, **context},
-                                      status_code=status_code)
+    return templates.TemplateResponse(
+        ctx.request, name, {**base, **context}, status_code=status_code
+    )
 
 
 def render_error(request: Request, status_code: int, message: str) -> Response:
     titles = {404: "Page not found", 403: "Not allowed", 405: "Not allowed"}
     return templates.TemplateResponse(
-        request, "error.html",
-        {"user": None, "account": None, "csrf_token": "",
-         "nonce": getattr(request.state, "csp_nonce", ""),
-         "code": status_code, "title": titles.get(status_code, "Something went wrong"),
-         "message": message if status_code < 500 else "Something went wrong on our side.",
-         "request_id": getattr(request.state, "request_id", "")},
+        request,
+        "error.html",
+        {
+            "user": None,
+            "account": None,
+            "csrf_token": "",
+            "nonce": getattr(request.state, "csp_nonce", ""),
+            "code": status_code,
+            "title": titles.get(status_code, "Something went wrong"),
+            "message": message if status_code < 500 else "Something went wrong on our side.",
+            "request_id": getattr(request.state, "request_id", ""),
+        },
         status_code=status_code,
     )
 
 
 # --------------------------------------------------------------------------- landing + auth
 
+
 @router.get("/")
 def landing(ctx: Ctx = Depends(current), error: str | None = None):
     if ctx.user is not None:
         return RedirectResponse("/home", status_code=303)
-    messages = {"login": "Google sign-in didn't complete. Please try again.",
-                "state": "That sign-in link expired. Please try again."}
+    messages = {
+        "login": "Google sign-in didn't complete. Please try again.",
+        "state": "That sign-in link expired. Please try again.",
+    }
     return render(ctx, "landing.html", error=messages.get(error or ""))
 
 
@@ -178,16 +200,22 @@ def google_login(ctx: Ctx = Depends(current)):
     url, state, verifier = google_oauth.start(ctx.settings)
     if secrets.randbelow(20) == 0:
         sess.purge_expired(ctx.db)  # cheap housekeeping, ~5% of logins
-    token, _ = sess.create(ctx.db, ctx.settings, user_id=None,
-                           data={"oauth_state": state, "pkce": verifier})
+    token, _ = sess.create(
+        ctx.db, ctx.settings, user_id=None, data={"oauth_state": state, "pkce": verifier}
+    )
     response = RedirectResponse(url, status_code=302)
     sess.set_cookie(response, ctx.settings, token, login=False)
     return response
 
 
 @router.get("/auth/google/callback")
-def google_callback(background: BackgroundTasks, ctx: Ctx = Depends(current),
-                    code: str | None = None, state: str | None = None, error: str | None = None):
+def google_callback(
+    background: BackgroundTasks,
+    ctx: Ctx = Depends(current),
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+):
     data = ctx.session.data if ctx.session else {}
     expected = data.get("oauth_state")
     if error or not code:
@@ -201,15 +229,18 @@ def google_callback(background: BackgroundTasks, ctx: Ctx = Depends(current),
         return RedirectResponse("/?error=login", status_code=303)
 
     user = ledger.get_or_create_user(
-        ctx.db, google_sub=str(info["sub"]), email=info["email"],
+        ctx.db,
+        google_sub=str(info["sub"]),
+        email=info["email"],
         name=(info.get("name") or info["email"].split("@")[0])[:200],
         avatar_url=(info.get("picture") or None),
     )
     # New session id on login (no session fixation); the pre-login session is thrown away.
     sess.destroy(ctx.db, ctx.session)
     token, _ = sess.create(ctx.db, ctx.settings, user_id=user.id)
-    event = LoginEvent(user_id=user.id,
-                       device=useragent.describe(ctx.request.headers.get("user-agent")))
+    event = LoginEvent(
+        user_id=user.id, device=useragent.describe(ctx.request.headers.get("user-agent"))
+    )
     ctx.db.add(event)
     ctx.db.commit()
     queue_alerts(ctx.settings, background, [("signin", event.id, user.id)])
@@ -229,6 +260,7 @@ def logout(ctx: Ctx = Depends(current), csrf_token: str = Form("")):
 
 # --------------------------------------------------------------------------- home + activity
 
+
 @router.get("/home")
 def home(ctx: Ctx = Depends(signed_in)):
     money_in, money_out = ledger.month_totals(ctx.db, ctx.account.id)
@@ -237,9 +269,15 @@ def home(ctx: Ctx = Depends(signed_in)):
     ctx.db.commit()
     biggest = max(money_in, money_out, 1)
     return render(
-        ctx, "home.html", tab="home", recent=recent, progress=progress,
-        money_in=money_in, money_out=money_out,
-        in_pct=round(money_in * 100 / biggest), out_pct=round(money_out * 100 / biggest),
+        ctx,
+        "home.html",
+        tab="home",
+        recent=recent,
+        progress=progress,
+        money_in=money_in,
+        money_out=money_out,
+        in_pct=round(money_in * 100 / biggest),
+        out_pct=round(money_out * 100 / biggest),
         month=datetime.now(LAGOS).strftime("%B"),
     )
 
@@ -248,11 +286,13 @@ PAGE_SIZE = 30
 
 
 @router.get("/activity")
-def activity(ctx: Ctx = Depends(signed_in), page: int = Query(1, ge=1, le=1000),
-             type: str = Query("all")):  # noqa: A002 - the query parameter is called "type"
+def activity(
+    ctx: Ctx = Depends(signed_in), page: int = Query(1, ge=1, le=1000), type: str = Query("all")
+):  # noqa: A002 - the query parameter is called "type"
     kind = type if type in ledger.ACTIVITY_FILTERS else "all"
-    rows = ledger.activity(ctx.db, ctx.account.id, limit=PAGE_SIZE + 1,
-                           offset=(page - 1) * PAGE_SIZE, kind=kind)
+    rows = ledger.activity(
+        ctx.db, ctx.account.id, limit=PAGE_SIZE + 1, offset=(page - 1) * PAGE_SIZE, kind=kind
+    )
     ctx.db.commit()
     groups: list[tuple[str, list]] = []
     for row in rows[:PAGE_SIZE]:
@@ -260,11 +300,19 @@ def activity(ctx: Ctx = Depends(signed_in), page: int = Query(1, ge=1, le=1000),
         if not groups or groups[-1][0] != label:
             groups.append((label, []))
         groups[-1][1].append(row)
-    return render(ctx, "activity.html", tab="activity", groups=groups, page=page, kind=kind,
-                  has_more=len(rows) > PAGE_SIZE)
+    return render(
+        ctx,
+        "activity.html",
+        tab="activity",
+        groups=groups,
+        page=page,
+        kind=kind,
+        has_more=len(rows) > PAGE_SIZE,
+    )
 
 
 # --------------------------------------------------------------------------- receipts
+
 
 def _receipt_or_404(ctx: Ctx, reference: str) -> receipts.Receipt:
     receipt = receipts.load(ctx.db, reference, ctx.account.id)
@@ -278,10 +326,14 @@ def _receipt_or_404(ctx: Ctx, reference: str) -> receipts.Receipt:
 def receipt_pdf(reference: str, ctx: Ctx = Depends(signed_in)):
     receipt = _receipt_or_404(ctx, reference)
     body = render_receipt_pdf(receipt)  # built fresh each time; nothing touches the disk
-    return Response(body, media_type="application/pdf", headers={
-        "Content-Disposition": f'attachment; filename="bashey-receipt-{receipt.reference}.pdf"',
-        "Cache-Control": "private, no-store",
-    })
+    return Response(
+        body,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="bashey-receipt-{receipt.reference}.pdf"',
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @router.get("/receipts/{reference}")
@@ -291,9 +343,17 @@ def receipt_page(reference: str, ctx: Ctx = Depends(signed_in)):
 
 # --------------------------------------------------------------------------- funding
 
+
 def _fund_form(ctx: Ctx, error: str | None = None, amount: str = "", status_code: int = 200):
-    return render(ctx, "fund.html", tab="home", error=error, amount=amount,
-                  status_code=status_code, max_naira=format_naira(MAX_AMOUNT_KOBO))
+    return render(
+        ctx,
+        "fund.html",
+        tab="home",
+        error=error,
+        amount=amount,
+        status_code=status_code,
+        max_naira=format_naira(MAX_AMOUNT_KOBO),
+    )
 
 
 @router.get("/fund")
@@ -302,8 +362,7 @@ def fund_page(ctx: Ctx = Depends(signed_in)):
 
 
 @router.post("/fund")
-def fund_start(ctx: Ctx = Depends(signed_in), csrf_token: str = Form(""),
-               amount: str = Form("")):
+def fund_start(ctx: Ctx = Depends(signed_in), csrf_token: str = Form(""), amount: str = Form("")):
     check_csrf(ctx, csrf_token)
     if not ctx.settings.paystack_enabled:
         raise HTTPException(404, "Paystack isn't configured. Use simulate funding instead.")
@@ -311,24 +370,32 @@ def fund_start(ctx: Ctx = Depends(signed_in), csrf_token: str = Form(""),
         kobo = parse_naira(amount)
     except AmountError as exc:
         return _fund_form(ctx, str(exc), amount, 422)
-    funding = ledger.create_funding(ctx.db, account_id=ctx.account.id, amount_kobo=kobo,
-                                    provider="paystack")
+    funding = ledger.create_funding(
+        ctx.db, account_id=ctx.account.id, amount_kobo=kobo, provider="paystack"
+    )
     try:
         url = paystack.initialize(
-            ctx.settings.paystack_secret_key, email=ctx.user.email, amount_kobo=kobo,
+            ctx.settings.paystack_secret_key,
+            email=ctx.user.email,
+            amount_kobo=kobo,
             reference=funding.reference,
             callback_url=f"{ctx.settings.base_url}/fund/callback",
         )
     except paystack.PaystackError as exc:
-        log.warning("paystack initialize failed", extra={"reference": funding.reference,
-                                                         "error": str(exc)})
+        log.warning(
+            "paystack initialize failed", extra={"reference": funding.reference, "error": str(exc)}
+        )
         return _fund_form(ctx, "Couldn't reach Paystack. Please try again.", amount, 502)
     return RedirectResponse(url, status_code=303)
 
 
 @router.post("/fund/simulate")
-def fund_simulate(background: BackgroundTasks, ctx: Ctx = Depends(signed_in),
-                  csrf_token: str = Form(""), amount: str = Form("")):
+def fund_simulate(
+    background: BackgroundTasks,
+    ctx: Ctx = Depends(signed_in),
+    csrf_token: str = Form(""),
+    amount: str = Form(""),
+):
     check_csrf(ctx, csrf_token)
     if ctx.settings.paystack_enabled:
         raise HTTPException(404, "Simulated funding is off while Paystack is configured.")
@@ -336,27 +403,35 @@ def fund_simulate(background: BackgroundTasks, ctx: Ctx = Depends(signed_in),
         kobo = parse_naira(amount)
     except AmountError as exc:
         return _fund_form(ctx, str(exc), amount, 422)
-    funding = ledger.create_funding(ctx.db, account_id=ctx.account.id, amount_kobo=kobo,
-                                    provider="simulated")
+    funding = ledger.create_funding(
+        ctx.db, account_id=ctx.account.id, amount_kobo=kobo, provider="simulated"
+    )
     if ledger.credit_funding(ctx.db, reference=funding.reference, amount_kobo=kobo) == "credited":
         queue_alerts(ctx.settings, background, [("deposit", funding.id, ctx.user.id)])
-    return RedirectResponse("/fund/callback?" + urlencode({"reference": funding.reference}),
-                            status_code=303)
+    return RedirectResponse(
+        "/fund/callback?" + urlencode({"reference": funding.reference}), status_code=303
+    )
 
 
 @router.get("/fund/callback")
 def fund_callback(ctx: Ctx = Depends(signed_in), reference: str = Query("", max_length=100)):
     """Where Paystack sends the user back. Shows status only; it never credits."""
-    funding = ctx.db.scalar(select(Funding).where(Funding.reference == reference,
-                                                  Funding.account_id == ctx.account.id))
+    funding = ctx.db.scalar(
+        select(Funding).where(Funding.reference == reference, Funding.account_id == ctx.account.id)
+    )
     ctx.db.commit()
     if funding is None:
         raise HTTPException(404, "We couldn't find that payment.")
     provider_status = None
-    if funding.status == "pending" and funding.provider == "paystack" and ctx.settings.paystack_enabled:
+    if (
+        funding.status == "pending"
+        and funding.provider == "paystack"
+        and ctx.settings.paystack_enabled
+    ):
         provider_status = paystack.verify(ctx.settings.paystack_secret_key, funding.reference)
-    return render(ctx, "fund_status.html", tab="home", funding=funding,
-                  provider_status=provider_status)
+    return render(
+        ctx, "fund_status.html", tab="home", funding=funding, provider_status=provider_status
+    )
 
 
 @router.post("/webhooks/paystack", include_in_schema=False)
@@ -367,8 +442,9 @@ async def paystack_webhook(request: Request, background: BackgroundTasks):
     raw = await request.body()
     if len(raw) > 1_000_000:
         raise HTTPException(413, "too large")
-    if not paystack.signature_valid(settings.paystack_secret_key, raw,
-                                    request.headers.get("x-paystack-signature")):
+    if not paystack.signature_valid(
+        settings.paystack_secret_key, raw, request.headers.get("x-paystack-signature")
+    ):
         log.warning("paystack webhook: bad signature")
         raise HTTPException(401, "invalid signature")
     try:
@@ -385,8 +461,9 @@ async def paystack_webhook(request: Request, background: BackgroundTasks):
 
     def _credit() -> tuple[str, list[Alert]]:
         with get_sessionmaker(settings.database_url)() as db:
-            result = ledger.credit_funding(db, reference=reference, amount_kobo=amount,
-                                           currency=currency or "")
+            result = ledger.credit_funding(
+                db, reference=reference, amount_kobo=amount, currency=currency or ""
+            )
             alerts: list[Alert] = []
             if result == "credited":
                 row = db.execute(
@@ -402,15 +479,21 @@ async def paystack_webhook(request: Request, background: BackgroundTasks):
     log.info("paystack webhook processed", extra={"reference": reference, "event": result})
     if alerts:
         if settings.redis_url:
-            await run_in_threadpool(dispatch_alerts, alerts, database_url=settings.database_url,
-                                    redis_url=settings.redis_url)
+            await run_in_threadpool(
+                dispatch_alerts,
+                alerts,
+                database_url=settings.database_url,
+                redis_url=settings.redis_url,
+            )
         else:
-            background.add_task(dispatch_alerts, alerts, database_url=settings.database_url,
-                                redis_url=None)
+            background.add_task(
+                dispatch_alerts, alerts, database_url=settings.database_url, redis_url=None
+            )
     return {"status": result}
 
 
 # --------------------------------------------------------------------------- send
+
 
 def _recipient_or_error(ctx: Ctx, number: str) -> tuple[Account | None, str | None]:
     number = (number or "").strip()
@@ -442,37 +525,65 @@ def send_lookup(ctx: Ctx = Depends(signed_in), account: str = Query("", max_leng
 def send_amount(ctx: Ctx = Depends(signed_in), account: str = Query("", max_length=20)):
     recipient, error = _recipient_or_error(ctx, account)
     if recipient is None:
-        return render(ctx, "send_recipient.html", tab="send", number=account, error=error,
-                      status_code=422)
-    return render(ctx, "send_amount.html", tab="send", recipient=recipient, amount="", note="",
-                  error=None)
+        return render(
+            ctx, "send_recipient.html", tab="send", number=account, error=error, status_code=422
+        )
+    return render(
+        ctx, "send_amount.html", tab="send", recipient=recipient, amount="", note="", error=None
+    )
 
 
 @router.post("/send/review")
-def send_review(ctx: Ctx = Depends(signed_in), csrf_token: str = Form(""),
-                account: str = Form(""), amount: str = Form(""), note: str = Form("")):
+def send_review(
+    ctx: Ctx = Depends(signed_in),
+    csrf_token: str = Form(""),
+    account: str = Form(""),
+    amount: str = Form(""),
+    note: str = Form(""),
+):
     check_csrf(ctx, csrf_token)
     recipient, error = _recipient_or_error(ctx, account)
     if recipient is None:
-        return render(ctx, "send_recipient.html", tab="send", number=account, error=error,
-                      status_code=422)
+        return render(
+            ctx, "send_recipient.html", tab="send", number=account, error=error, status_code=422
+        )
     try:
         kobo = parse_naira(amount)
         clean = ledger.clean_note(note)
         if kobo > ctx.account.balance_kobo:
             raise TransferError("insufficient_funds", "Insufficient balance for this transfer")
     except (AmountError, TransferError) as exc:
-        return render(ctx, "send_amount.html", tab="send", recipient=recipient, amount=amount,
-                      note=note, error=getattr(exc, "message", str(exc)), status_code=422)
-    return render(ctx, "send_confirm.html", tab="send", recipient=recipient, amount_kobo=kobo,
-                  note=clean, idempotency_key=uuid.uuid4().hex)
+        return render(
+            ctx,
+            "send_amount.html",
+            tab="send",
+            recipient=recipient,
+            amount=amount,
+            note=note,
+            error=getattr(exc, "message", str(exc)),
+            status_code=422,
+        )
+    return render(
+        ctx,
+        "send_confirm.html",
+        tab="send",
+        recipient=recipient,
+        amount_kobo=kobo,
+        note=clean,
+        idempotency_key=uuid.uuid4().hex,
+    )
 
 
 @router.post("/send/confirm")
-def send_confirm(background: BackgroundTasks, ctx: Ctx = Depends(signed_in),
-                 csrf_token: str = Form(""), account: str = Form(""),
-                 amount_kobo: str = Form(""), note: str = Form(""),
-                 idempotency_key: str = Form("")):
+def send_confirm(
+    background: BackgroundTasks,
+    ctx: Ctx = Depends(signed_in),
+    csrf_token: str = Form(""),
+    account: str = Form(""),
+    amount_kobo: str = Form(""),
+    note: str = Form(""),
+    idempotency_key: str = Form(""),
+):
     check_csrf(ctx, csrf_token)
     try:
         kobo = int(amount_kobo)
@@ -480,41 +591,69 @@ def send_confirm(background: BackgroundTasks, ctx: Ctx = Depends(signed_in),
         kobo = 0
     try:
         result = ledger.make_transfer(
-            ctx.db, sender_account_id=ctx.account.id, recipient_account_number=account,
-            amount_kobo=kobo, note=note, idempotency_key=idempotency_key,
+            ctx.db,
+            sender_account_id=ctx.account.id,
+            recipient_account_number=account,
+            amount_kobo=kobo,
+            note=note,
+            idempotency_key=idempotency_key,
         )
     except TransferError as exc:
         recipient = ledger.find_account_by_number(ctx.db, account)
         ctx.db.commit()
         if recipient is None or exc.code in ("unknown_account", "self_transfer"):
-            return render(ctx, "send_recipient.html", tab="send", number=account,
-                          error=exc.message, status_code=422)
+            return render(
+                ctx,
+                "send_recipient.html",
+                tab="send",
+                number=account,
+                error=exc.message,
+                status_code=422,
+            )
         amount_text = f"{kobo // 100}.{kobo % 100:02d}" if kobo > 0 else ""
-        return render(ctx, "send_amount.html", tab="send", recipient=recipient,
-                      amount=amount_text, note=note, error=exc.message, status_code=422)
+        return render(
+            ctx,
+            "send_amount.html",
+            tab="send",
+            recipient=recipient,
+            amount=amount_text,
+            note=note,
+            error=exc.message,
+            status_code=422,
+        )
 
     if result.created:
         t = result.transfer
         log.info("transfer completed", extra={"reference": t.reference})
-        recipient_user = ctx.db.scalar(select(Account.user_id)
-                                       .where(Account.id == t.recipient_account_id))
+        recipient_user = ctx.db.scalar(
+            select(Account.user_id).where(Account.id == t.recipient_account_id)
+        )
         ctx.db.commit()
-        queue_alerts(ctx.settings, background, [("transfer", t.id, ctx.user.id),
-                                                ("transfer", t.id, recipient_user)])
+        queue_alerts(
+            ctx.settings,
+            background,
+            [("transfer", t.id, ctx.user.id), ("transfer", t.id, recipient_user)],
+        )
     return RedirectResponse(f"/send/success/{result.transfer.reference}", status_code=303)
 
 
 @router.get("/send/success/{reference}")
 def send_success(reference: str, ctx: Ctx = Depends(signed_in)):
-    transfer = ctx.db.scalar(select(Transfer).where(
-        Transfer.reference == reference,
-        or_(Transfer.sender_account_id == ctx.account.id,
-            Transfer.recipient_account_id == ctx.account.id),
-    ))
+    transfer = ctx.db.scalar(
+        select(Transfer).where(
+            Transfer.reference == reference,
+            or_(
+                Transfer.sender_account_id == ctx.account.id,
+                Transfer.recipient_account_id == ctx.account.id,
+            ),
+        )
+    )
     if transfer is None:
         ctx.db.commit()
         raise HTTPException(404, "We couldn't find that transfer.")
     sent = transfer.sender_account_id == ctx.account.id
-    other = ctx.db.get(Account, transfer.recipient_account_id if sent else transfer.sender_account_id)
+    other = ctx.db.get(
+        Account, transfer.recipient_account_id if sent else transfer.sender_account_id
+    )
     ctx.db.commit()
     return render(ctx, "send_success.html", tab="send", transfer=transfer, other=other, sent=sent)

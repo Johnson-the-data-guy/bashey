@@ -13,19 +13,21 @@ import pytest
 TEST_DB = os.environ.get("TEST_DATABASE_URL", "")
 
 # The app reads config from the environment at import time; set it before importing.
-os.environ.update({
-    "DATABASE_URL": TEST_DB or "postgresql://invalid:invalid@127.0.0.1:1/none",
-    "SECRET_KEY": "test-secret-key-test-secret-key-0123456789",
-    "PORT": "8000",
-    "RELEASE": "test",
-    "BASE_URL": "http://testserver",
-    "GOOGLE_CLIENT_ID": "test-client.apps.googleusercontent.com",
-    "GOOGLE_CLIENT_SECRET": "test-google-secret",
-    "PAYSTACK_SECRET_KEY": "sk_test_dummy",
-    "PAYSTACK_PUBLIC_KEY": "pk_test_dummy",
-    "LOG_LEVEL": "WARNING",
-    "ENV": "test",
-})
+os.environ.update(
+    {
+        "DATABASE_URL": TEST_DB or "postgresql://invalid:invalid@127.0.0.1:1/none",
+        "SECRET_KEY": "test-secret-key-test-secret-key-0123456789",
+        "PORT": "8000",
+        "RELEASE": "test",
+        "BASE_URL": "http://testserver",
+        "GOOGLE_CLIENT_ID": "test-client.apps.googleusercontent.com",
+        "GOOGLE_CLIENT_SECRET": "test-google-secret",
+        "PAYSTACK_SECRET_KEY": "sk_test_dummy",
+        "PAYSTACK_PUBLIC_KEY": "pk_test_dummy",
+        "LOG_LEVEL": "WARNING",
+        "ENV": "test",
+    }
+)
 for var in ("REDIS_URL", "BREVO_API_KEY", "MAIL_FROM", "SUPPORT_EMAIL"):
     os.environ.pop(var, None)
 
@@ -54,8 +56,9 @@ def migrated(settings):
     from alembic.config import Config
 
     cfg = Config(os.path.join(os.path.dirname(__file__), "..", "alembic.ini"))
-    cfg.set_main_option("script_location",
-                        os.path.join(os.path.dirname(__file__), "..", "migrations"))
+    cfg.set_main_option(
+        "script_location", os.path.join(os.path.dirname(__file__), "..", "migrations")
+    )
     cfg.attributes["database_url"] = TEST_DB
     command.downgrade(cfg, "base")
     command.upgrade(cfg, "head")
@@ -66,9 +69,11 @@ def migrated(settings):
 def Session(settings, migrated):
     maker = get_sessionmaker(settings.database_url)
     with maker() as db:
-        db.execute(text(
-            "TRUNCATE sessions, email_alerts, login_events, ledger_entries, fundings, transfers"
-        ))
+        db.execute(
+            text(
+                "TRUNCATE sessions, email_alerts, login_events, ledger_entries, fundings, transfers"
+            )
+        )
         db.execute(text("DELETE FROM accounts WHERE NOT is_system"))
         db.execute(text("UPDATE accounts SET balance_kobo = 0"))
         db.execute(text("DELETE FROM users"))
@@ -89,16 +94,22 @@ _counter = iter(range(1, 10_000))
 def make_user(db):
     def _make(name: str = "Ada Obi", balance_kobo: int = 0):
         n = next(_counter)
-        user = ledger.get_or_create_user(db, google_sub=f"sub-{n}", email=f"user{n}@example.com",
-                                         name=name, avatar_url=None)
+        user = ledger.get_or_create_user(
+            db, google_sub=f"sub-{n}", email=f"user{n}@example.com", name=name, avatar_url=None
+        )
         account = ledger.account_for_user(db, user.id)
         if balance_kobo:
-            f = ledger.create_funding(db, account_id=account.id, amount_kobo=balance_kobo,
-                                      provider="simulated")
-            assert ledger.credit_funding(db, reference=f.reference, amount_kobo=balance_kobo) == "credited"
+            f = ledger.create_funding(
+                db, account_id=account.id, amount_kobo=balance_kobo, provider="simulated"
+            )
+            assert (
+                ledger.credit_funding(db, reference=f.reference, amount_kobo=balance_kobo)
+                == "credited"
+            )
             db.refresh(account)
         db.commit()
         return user, account
+
     return _make
 
 
@@ -116,8 +127,10 @@ def app(settings, migrated):
 @pytest.fixture
 def login(db, settings):
     """Returns a function that signs a user in on a TestClient; gives back the CSRF token."""
+
     def _login(client: TestClient, user) -> str:
         token, row = sess.create(db, settings, user_id=user.id)
         client.cookies.set(sess.COOKIE_NAME, token)
         return row.csrf_token
+
     return _login
