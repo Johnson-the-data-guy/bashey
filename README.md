@@ -151,4 +151,37 @@ itself. Without `BREVO_API_KEY`, no email is sent: the app logs only the alert t
 address and the subject.
 
 ## Operations
-_To be written by the operator._
+## Operations
+
+### Processes
+| Process | Runs on | Start command | Listens on | Env vars |
+|---|---|---|---|---|
+| web | api1, api2 | `gunicorn -k uvicorn.workers.UvicornWorker -b 0.0.0.0:$PORT bashey.main:app` | 8000 | DATABASE_URL, SECRET_KEY (same on all servers), PORT, RELEASE, BASE_URL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET; optional REDIS_URL, PAYSTACK_*, BREVO_API_KEY, MAIL_FROM, SUPPORT_EMAIL |
+| worker | api1, api2 | `python -m bashey.worker` | ✎ nothing | DATABASE_URL, REDIS_URL, BASE_URL; BREVO_API_KEY, MAIL_FROM, SUPPORT_EMAIL |
+| Postgres | db1 | systemd | ✎ 5432 | — |
+| Redis | db1 | systemd | ✎ 6379 | — |
+| nginx | nginx VM | systemd | 443, 80 | — |
+
+### Who connects to whom (✎ arrows point from caller to the door)
+| From | To | Port | Path |
+|---|---|---|---|
+| Internet (users, Paystack webhook) | nginx | 443 | IGW |
+| nginx | web | 8000 | inside VCN |
+| web, worker | Postgres | 5432 | inside VCN |
+| web, worker | Redis | 6379 | inside VCN |
+| web | Google, Paystack | 443 | NAT |
+| worker | Brevo | 443 | NAT |
+| api1, api2, db1 | OS updates | 443/80 | NAT |
+
+### Health
+- `/health`: is the process alive? Used to check a deploy (RELEASE matches on both servers). ✎
+- `/ready`: can it reach Postgres (and Redis)? Answers "should it get traffic?"
+
+### Migrations
+Back up first ✎, then run `alembic upgrade head` **once**, from one server, before the new code starts. New columns must be nullable or have a default (expand–contract).
+
+### Logs
+JSON to stdout → journal: ✎ `journalctl -u bashey-web` and `journalctl -u bashey-worker`
+
+### One request traced
+Ada sends ₦5,000 → nginx:443 → web:8000 (`web.py` 471) → Postgres: lock + debit/credit in one transaction (`ledger.py` 153) → 2 jobs to Redis → 303 to success page → worker → Brevo via NAT.
