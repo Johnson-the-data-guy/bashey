@@ -228,9 +228,17 @@ def test_late_success_webhook_never_credits_failed_funding(app, db, make_user, c
         assert client.post("/webhooks/paystack", content=raw, headers=headers).json() == {
             "status": "ignored"
         }
-    # The app's logging setup replaces caplog's handler, so check the log line directly.
-    with caplog.at_level(logging.WARNING, logger="bashey.ledger"):
+    # Capture on the ledger logger itself: the app's logging setup swaps out the root handlers
+    # (caplog's included), and the in-process migrations' fileConfig() disables loggers that
+    # already exist, which in tests includes bashey.ledger.
+    ledger_log = logging.getLogger("bashey.ledger")
+    was_disabled, ledger_log.disabled = ledger_log.disabled, False
+    ledger_log.addHandler(caplog.handler)
+    try:
         assert ledger.credit_funding(db, reference=f.reference, amount_kobo=50_000) == "ignored"
+    finally:
+        ledger_log.removeHandler(caplog.handler)
+        ledger_log.disabled = was_disabled
     assert any(
         r.getMessage() == "charge for failed funding ignored" and r.reference == f.reference
         for r in caplog.records
