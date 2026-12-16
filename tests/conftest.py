@@ -71,7 +71,8 @@ def Session(settings, migrated):
     with maker() as db:
         db.execute(
             text(
-                "TRUNCATE sessions, email_alerts, login_events, ledger_entries, fundings, transfers"
+                "TRUNCATE sessions, email_alerts, login_events, ledger_entries, fundings, transfers,"
+                " conversions, fx_rates"
             )
         )
         db.execute(text("DELETE FROM accounts WHERE NOT is_system"))

@@ -114,7 +114,9 @@ def compose(
     db: Session, kind: str, event_id: uuid.UUID, user: User, support_email: str | None = None
 ) -> Email | None:
     """Build the email for one recipient, or None if the event doesn't involve them."""
-    account = db.scalar(select(Account).where(Account.user_id == user.id))
+    account = db.scalar(
+        select(Account).where(Account.user_id == user.id, Account.currency == "NGN")
+    )
 
     if kind == "signin":
         ev = db.get(LoginEvent, event_id)

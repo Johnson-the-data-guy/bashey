@@ -135,14 +135,20 @@ def get_or_create_user(
 
 
 def account_for_user(db: Session, user_id: uuid.UUID) -> Account | None:
-    return db.scalar(select(Account).where(Account.user_id == user_id))
+    """The user's NGN account: the one with the account number, used by transfers and funding."""
+    return db.scalar(select(Account).where(Account.user_id == user_id, Account.currency == "NGN"))
 
 
 def find_account_by_number(db: Session, number: str) -> Account | None:
+    """A user's NGN account by number. Foreign wallets are never reachable by number."""
     if not ACCOUNT_NUMBER_RE.match(number or ""):
         return None
     return db.scalar(
-        select(Account).where(Account.account_number == number, Account.is_system.is_(False))
+        select(Account).where(
+            Account.account_number == number,
+            Account.is_system.is_(False),
+            Account.currency == "NGN",
+        )
     )
 
 
@@ -187,6 +193,8 @@ def make_transfer(
 
         locked = _lock_accounts(db, [sender_account_id, recipient.id])
         sender, recipient = locked[sender_account_id], locked[recipient.id]
+        if sender.currency != "NGN" or recipient.currency != "NGN":  # transfers are NGN only
+            raise TransferError("unknown_account", "Transfers are in naira only")
 
         # Re-check under the lock: a concurrent request with the same key may have just committed.
         existing = _find_transfer(db, sender_account_id, idempotency_key)
