@@ -19,19 +19,35 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, func, select, update
+from sqlalchemy import (
+    BigInteger,
+    String,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    null,
+    select,
+    union_all,
+    update,
+)
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
+from . import fx
 from .models import (
+    FX_HOUSE_ACCOUNTS,
     SYSTEM_SETTLEMENT_ACCOUNT,
     Account,
+    Conversion,
     Funding,
     LedgerEntry,
     Transfer,
     User,
 )
-from .money import validate_kobo
+from .money import AmountError, validate_kobo, validate_minor
 
 log = logging.getLogger("bashey.ledger")
 LAGOS = ZoneInfo("Africa/Lagos")
@@ -57,7 +73,7 @@ class TransferResult:
 
 
 def new_reference(kind: str) -> str:
-    """BSH-T-20261211-3F9A1C7D2B0E (kind T=transfer, F=funding)."""
+    """BSH-T-20261211-3F9A1C7D2B0E (kind T=transfer, F=funding, X=conversion)."""
     day = datetime.now(LAGOS).strftime("%Y%m%d")
     return f"BSH-{kind}-{day}-{secrets.token_hex(6).upper()}"
 
@@ -135,14 +151,20 @@ def get_or_create_user(
 
 
 def account_for_user(db: Session, user_id: uuid.UUID) -> Account | None:
-    return db.scalar(select(Account).where(Account.user_id == user_id))
+    """The user's NGN account: the one with the account number, used by transfers and funding."""
+    return db.scalar(select(Account).where(Account.user_id == user_id, Account.currency == "NGN"))
 
 
 def find_account_by_number(db: Session, number: str) -> Account | None:
+    """A user's NGN account by number. Foreign wallets are never reachable by number."""
     if not ACCOUNT_NUMBER_RE.match(number or ""):
         return None
     return db.scalar(
-        select(Account).where(Account.account_number == number, Account.is_system.is_(False))
+        select(Account).where(
+            Account.account_number == number,
+            Account.is_system.is_(False),
+            Account.currency == "NGN",
+        )
     )
 
 
@@ -187,6 +209,8 @@ def make_transfer(
 
         locked = _lock_accounts(db, [sender_account_id, recipient.id])
         sender, recipient = locked[sender_account_id], locked[recipient.id]
+        if sender.currency != "NGN" or recipient.currency != "NGN":  # transfers are NGN only
+            raise TransferError("unknown_account", "Transfers are in naira only")
 
         # Re-check under the lock: a concurrent request with the same key may have just committed.
         existing = _find_transfer(db, sender_account_id, idempotency_key)
@@ -239,6 +263,196 @@ def make_transfer(
         if existing is None:
             raise
         return TransferResult(existing, created=False)
+    except Exception:
+        db.rollback()
+        raise
+
+
+# --------------------------------------------------------------------------- conversions
+
+
+@dataclass
+class ConversionResult:
+    conversion: Conversion
+    created: bool  # False when an earlier request with the same idempotency key already ran
+
+
+def _find_conversion(db: Session, user_id: uuid.UUID, key: str) -> Conversion | None:
+    return db.scalar(
+        select(Conversion).where(Conversion.user_id == user_id, Conversion.idempotency_key == key)
+    )
+
+
+def wallets_for_user(db: Session, user_id: uuid.UUID) -> dict[str, Account]:
+    """Every wallet the user holds, by currency (NGN always; others once converted into)."""
+    rows = db.scalars(select(Account).where(Account.user_id == user_id)).all()
+    return {a.currency: a for a in rows}
+
+
+def _wallet_id(db: Session, user_id: uuid.UUID, currency: str, display_name: str) -> uuid.UUID:
+    """The user's wallet in `currency`, created on first use. Safe under concurrency: a racing
+    insert is a no-op (ON CONFLICT on (user_id, currency)) and both read the same row."""
+    found = db.scalar(
+        select(Account.id).where(Account.user_id == user_id, Account.currency == currency)
+    )
+    if found is not None:
+        return found
+    for _ in range(10):  # internal number only: foreign wallets are never found by number
+        number = new_account_number()
+        if db.scalar(select(Account.id).where(Account.account_number == number)) is None:
+            break
+    else:  # pragma: no cover - 1 in 10^9 odds, ten times over
+        raise RuntimeError("could not allocate an account number")
+    db.execute(
+        pg_insert(Account)
+        .values(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            account_number=number,
+            display_name=display_name,
+            currency=currency,
+        )
+        .on_conflict_do_nothing(constraint="uq_accounts_user_currency")
+    )
+    return db.scalar(
+        select(Account.id).where(Account.user_id == user_id, Account.currency == currency)
+    )
+
+
+def _fx_houses(db: Session, *currencies: str) -> dict[str, uuid.UUID]:
+    numbers = {FX_HOUSE_ACCOUNTS[c]: c for c in currencies}
+    rows = db.execute(
+        select(Account.id, Account.account_number).where(
+            Account.account_number.in_(numbers), Account.is_system.is_(True)
+        )
+    ).all()
+    found = {numbers[r.account_number]: r.id for r in rows}
+    if len(found) != len(numbers):
+        raise RuntimeError("FX house accounts missing: run `alembic upgrade head`")
+    return found
+
+
+def convert(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    from_currency: str,
+    to_currency: str,
+    amount_minor: int,
+    fx_rate_id: int,
+    idempotency_key: str,
+    now: datetime | None = None,
+) -> ConversionResult:
+    """Convert between two of the user's wallets in one transaction, at the pinned rate.
+
+    Four ledger rows, through the FX house accounts, so each currency balances on its own:
+    user source wallet debit / FX house (source currency) credit, FX house (target currency)
+    debit / user target wallet credit. The target wallet is created on first use.
+
+    `fx_rate_id` is the rate the user was shown. It must still be the newest stored rate and
+    not stale, or FxError("rate_changed" / "rate_stale") is raised and nothing moves.
+    Raises fx.FxError for every rejection. Idempotent per (user, idempotency_key).
+    """
+    if not IDEMPOTENCY_KEY_RE.match(idempotency_key or ""):
+        raise fx.FxError("bad_key", "This form has expired. Please start the conversion again.")
+    if from_currency == to_currency:
+        raise fx.FxError("same_currency", "Choose two different currencies")
+    try:
+        amount_minor = validate_minor(amount_minor, from_currency)
+    except AmountError as exc:
+        raise fx.FxError("bad_amount", str(exc)) from exc
+
+    try:
+        existing = _find_conversion(db, user_id, idempotency_key)
+        if existing is not None:
+            db.commit()
+            return ConversionResult(existing, created=False)
+
+        rates = fx.by_id(db, fx_rate_id)
+        newest = fx.latest(db)
+        if rates is not None and newest is not None and newest.id != rates.id:
+            raise fx.FxError(
+                "rate_changed", "The exchange rate has just updated. Check the new amount."
+            )
+        quote = fx.quote(rates, from_currency, to_currency, amount_minor, now=now)
+
+        ngn = account_for_user(db, user_id)
+        if ngn is None:
+            raise fx.FxError("no_account", "We couldn't find your account")
+        source_id = db.scalar(
+            select(Account.id).where(Account.user_id == user_id, Account.currency == from_currency)
+        )
+        if source_id is None:
+            raise fx.FxError("insufficient_funds", "Insufficient balance for this conversion")
+        target_id = _wallet_id(db, user_id, to_currency, ngn.display_name)
+        houses = _fx_houses(db, from_currency, to_currency)
+
+        locked = _lock_accounts(
+            db, [source_id, target_id, houses[from_currency], houses[to_currency]]
+        )
+        source, target = locked[source_id], locked[target_id]
+        house_from, house_to = locked[houses[from_currency]], locked[houses[to_currency]]
+
+        # Re-check under the lock: a concurrent request with the same key may have committed.
+        existing = _find_conversion(db, user_id, idempotency_key)
+        if existing is not None:
+            db.commit()
+            return ConversionResult(existing, created=False)
+
+        if source.balance_kobo < quote.from_amount:
+            raise fx.FxError("insufficient_funds", "Insufficient balance for this conversion")
+
+        conversion = Conversion(
+            reference=new_reference("X"),
+            user_id=user_id,
+            from_account_id=source.id,
+            to_account_id=target.id,
+            from_currency=from_currency,
+            to_currency=to_currency,
+            from_amount=quote.from_amount,
+            to_amount=quote.to_amount,
+            rate=quote.rate,
+            fx_rate_id=quote.rates_id,
+            rate_fetched_at=quote.rate_fetched_at,
+            idempotency_key=idempotency_key,
+        )
+        db.add(conversion)
+        db.flush()
+        source.balance_kobo -= quote.from_amount
+        house_from.balance_kobo += quote.from_amount
+        house_to.balance_kobo -= quote.to_amount
+        target.balance_kobo += quote.to_amount
+        note = f"{from_currency} to {to_currency}"
+
+        def leg(account, direction, amount, counterparty, currency):
+            return LedgerEntry(
+                account_id=account.id,
+                direction=direction,
+                amount_kobo=amount,
+                counterparty_account_id=counterparty.id,
+                conversion_id=conversion.id,
+                currency=currency,
+                note=note,
+            )
+
+        db.add_all(
+            [
+                leg(source, "debit", quote.from_amount, house_from, from_currency),
+                leg(house_from, "credit", quote.from_amount, source, from_currency),
+                leg(house_to, "debit", quote.to_amount, target, to_currency),
+                leg(target, "credit", quote.to_amount, house_to, to_currency),
+            ]
+        )
+        db.commit()
+        return ConversionResult(conversion, created=True)
+    except IntegrityError:
+        # Unique (user, key) fired: a twin request beat us to it. Return its result.
+        db.rollback()
+        existing = _find_conversion(db, user_id, idempotency_key)
+        db.commit()
+        if existing is None:
+            raise
+        return ConversionResult(existing, created=False)
     except Exception:
         db.rollback()
         raise
@@ -388,68 +602,124 @@ def fail_stale_fundings(
 @dataclass
 class ActivityRow:
     direction: str
-    amount_kobo: int
+    amount_kobo: int  # minor units of `currency`
     counterparty: str
     counterparty_account: str  # full number; templates only ever show it masked
     note: str
     reference: str
-    kind: str  # transfer | funding
+    kind: str  # transfer | funding | conversion
     created_at: datetime
     simulated: bool = False
+    currency: str = "NGN"
+    # Conversions only: what the user received
+    to_amount: int | None = None
+    to_currency: str = ""
 
 
-ACTIVITY_FILTERS = ("all", "transfers", "deposits")
+ACTIVITY_FILTERS = ("all", "transfers", "deposits", "conversions")
 
 
 def activity(
     db: Session, account_id: uuid.UUID, *, limit: int = 50, offset: int = 0, kind: str = "all"
 ) -> list[ActivityRow]:
+    """Newest first: the NGN account's transfers and deposits, plus one row per conversion by
+    the account's owner (any pair of currencies, showing both amounts). The ledger legs of a
+    conversion are not listed separately."""
     cp = aliased(Account)
-    stmt = (
+    ledger_rows = (
         select(
-            LedgerEntry.direction,
-            LedgerEntry.amount_kobo,
-            LedgerEntry.note,
-            LedgerEntry.created_at,
-            LedgerEntry.funding_id,
-            cp.display_name,
-            cp.account_number,
-            Funding.provider,
+            literal("ledger").label("src"),
+            LedgerEntry.direction.label("direction"),
+            LedgerEntry.amount_kobo.label("amount"),
+            LedgerEntry.currency.label("currency"),
+            LedgerEntry.note.label("note"),
+            LedgerEntry.created_at.label("created_at"),
+            (LedgerEntry.funding_id.is_not(None)).label("is_funding"),
+            cp.display_name.label("cp_name"),
+            cp.account_number.label("cp_number"),
+            Funding.provider.label("provider"),
             func.coalesce(Transfer.reference, Funding.reference).label("reference"),
+            cast(null(), BigInteger).label("to_amount"),
+            cast(null(), String).label("to_currency"),
         )
         .join(cp, cp.id == LedgerEntry.counterparty_account_id)
         .outerjoin(Transfer, Transfer.id == LedgerEntry.transfer_id)
         .outerjoin(Funding, Funding.id == LedgerEntry.funding_id)
-        .where(LedgerEntry.account_id == account_id)
-        .order_by(LedgerEntry.created_at.desc(), LedgerEntry.id.desc())
+        .where(LedgerEntry.account_id == account_id, LedgerEntry.conversion_id.is_(None))
+    )
+    if kind == "transfers":
+        ledger_rows = ledger_rows.where(LedgerEntry.transfer_id.is_not(None))
+    elif kind == "deposits":
+        ledger_rows = ledger_rows.where(LedgerEntry.funding_id.is_not(None))
+    owner = select(Account.user_id).where(Account.id == account_id).scalar_subquery()
+    conversion_rows = select(
+        literal("conversion").label("src"),
+        literal("debit").label("direction"),
+        Conversion.from_amount.label("amount"),
+        Conversion.from_currency.label("currency"),
+        literal("").label("note"),
+        Conversion.created_at.label("created_at"),
+        literal(False).label("is_funding"),
+        literal("").label("cp_name"),
+        literal("").label("cp_number"),
+        cast(null(), String).label("provider"),
+        Conversion.reference.label("reference"),
+        Conversion.to_amount.label("to_amount"),
+        Conversion.to_currency.label("to_currency"),
+    ).where(Conversion.user_id == owner)
+
+    if kind in ("transfers", "deposits"):
+        parts = [ledger_rows]
+    elif kind == "conversions":
+        parts = [conversion_rows]
+    else:
+        parts = [ledger_rows, conversion_rows]
+    rows = union_all(*parts).subquery() if len(parts) > 1 else parts[0].subquery()
+    stmt = (
+        select(rows)
+        .order_by(rows.c.created_at.desc(), rows.c.reference.desc())
         .limit(limit)
         .offset(offset)
     )
-    if kind == "transfers":
-        stmt = stmt.where(LedgerEntry.transfer_id.is_not(None))
-    elif kind == "deposits":
-        stmt = stmt.where(LedgerEntry.funding_id.is_not(None))
     out = []
     for r in db.execute(stmt):
-        is_funding = r.funding_id is not None
+        if r.src == "conversion":
+            out.append(
+                ActivityRow(
+                    direction="debit",
+                    amount_kobo=r.amount,
+                    counterparty=f"{r.currency} to {r.to_currency}",
+                    counterparty_account="",
+                    note="",
+                    reference=r.reference,
+                    kind="conversion",
+                    created_at=r.created_at,
+                    currency=r.currency,
+                    to_amount=r.to_amount,
+                    to_currency=r.to_currency,
+                )
+            )
+            continue
         out.append(
             ActivityRow(
                 direction=r.direction,
-                amount_kobo=r.amount_kobo,
-                counterparty="Wallet funding" if is_funding else r.display_name,
-                counterparty_account="" if is_funding else r.account_number,
-                note="" if is_funding else r.note,
+                amount_kobo=r.amount,
+                counterparty="Wallet funding" if r.is_funding else r.cp_name,
+                counterparty_account="" if r.is_funding else r.cp_number,
+                note="" if r.is_funding else r.note,
                 reference=r.reference,
-                kind="funding" if is_funding else "transfer",
+                kind="funding" if r.is_funding else "transfer",
                 created_at=r.created_at,
                 simulated=r.provider == "simulated",
+                currency=r.currency,
             )
         )
     return out
 
 
 def month_totals(db: Session, account_id: uuid.UUID) -> tuple[int, int]:
-    """(money_in, money_out) in kobo for the current calendar month, Lagos time."""
+    """(money_in, money_out) in kobo for the current calendar month, Lagos time. Conversions
+    are left out: moving money between your own wallets is neither."""
     now = datetime.now(LAGOS)
     start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     end = (start + timedelta(days=32)).replace(day=1)
@@ -470,6 +740,7 @@ def month_totals(db: Session, account_id: uuid.UUID) -> tuple[int, int]:
         ).where(
             and_(
                 LedgerEntry.account_id == account_id,
+                LedgerEntry.conversion_id.is_(None),  # moving ₦ into $ isn't spending
                 LedgerEntry.created_at >= start,
                 LedgerEntry.created_at < end,
             )

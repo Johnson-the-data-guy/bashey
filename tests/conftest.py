@@ -1,6 +1,6 @@
 """Test setup. Needs a real, throwaway Postgres in TEST_DATABASE_URL (row locks and
 concurrency can't be tested on SQLite). Tests that need it are skipped if it's unset.
-Google, Paystack and Brevo are never called: they're mocked.
+Google, Paystack, Brevo and the FX rates API are never called: they're mocked.
 """
 
 from __future__ import annotations
@@ -42,6 +42,20 @@ from bashey.db import get_sessionmaker  # noqa: E402
 needs_db = pytest.mark.skipif(not TEST_DB, reason="TEST_DATABASE_URL not set")
 
 
+@pytest.fixture(autouse=True)
+def no_fx_network(monkeypatch):
+    """The rates API is never called: pages that would fetch rates see it as unreachable.
+    Tests that need a response patch bashey.fx._http_get themselves."""
+    import httpx
+
+    from bashey import fx
+
+    def unreachable(url, timeout):
+        raise httpx.ConnectError("network disabled in tests")
+
+    monkeypatch.setattr(fx, "_http_get", unreachable)
+
+
 @pytest.fixture(scope="session")
 def settings():
     return load_settings()
@@ -71,7 +85,8 @@ def Session(settings, migrated):
     with maker() as db:
         db.execute(
             text(
-                "TRUNCATE sessions, email_alerts, login_events, ledger_entries, fundings, transfers"
+                "TRUNCATE sessions, email_alerts, login_events, ledger_entries, fundings, transfers,"
+                " conversions, fx_rates"
             )
         )
         db.execute(text("DELETE FROM accounts WHERE NOT is_system"))

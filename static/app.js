@@ -98,6 +98,48 @@
     check();
   }
 
+  // FX page: live preview from the stored rate. The server does the maths (/fx/quote), so the
+  // preview always matches what the ledger will do, rounding included.
+  var fxForm = document.getElementById("fx-form");
+  if (fxForm) {
+    var fxFrom = document.getElementById("fx-from"), fxTo = document.getElementById("fx-to");
+    var fxAmount = document.getElementById("fx-amount"), fxOut = document.getElementById("fx-preview");
+    var fxSymbol = document.getElementById("fx-symbol"), fxSeq = 0, fxTimer;
+    var symbols = {};
+    try { symbols = JSON.parse(fxForm.getAttribute("data-symbols") || "{}"); } catch (e) { symbols = {}; }
+    var fxShow = function (text, tone) {
+      fxOut.className = "mt-3 min-h-[24px] text-sm " + (tone === "bad" ? "text-red-600 dark:text-red-400" : tone === "ok" ? "font-medium" : "muted");
+      fxOut.textContent = text;
+    };
+    var fxUpdate = function () {
+      if (symbols[fxFrom.value]) fxSymbol.textContent = symbols[fxFrom.value];
+      var picked = fxFrom.options[fxFrom.selectedIndex], avail = document.getElementById("fx-available");
+      if (picked && avail) avail.textContent = picked.getAttribute("data-available") || "";
+      clearTimeout(fxTimer);
+      var v = fxAmount.value.trim();
+      if (!v) { fxSeq++; fxShow("", "muted"); return; }
+      if (fxFrom.value === fxTo.value) { fxSeq++; fxShow("Choose two different currencies", "bad"); return; }
+      fxTimer = setTimeout(function () {
+        var mine = ++fxSeq;
+        var qs = "from=" + encodeURIComponent(fxFrom.value) + "&to=" + encodeURIComponent(fxTo.value) + "&amount=" + encodeURIComponent(v);
+        fetch("/fx/quote?" + qs, { headers: { Accept: "application/json" }, credentials: "same-origin" })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (mine !== fxSeq) return;
+            if (!d.ok) { fxShow(d.error || "Can't convert that amount", "bad"); return; }
+            if (d.warning) { fxShow("You'd receive " + d.receive + " · " + d.warning, "bad"); return; }
+            fxShow("You'll receive " + d.receive + " · " + d.rate, "ok");
+          })
+          .catch(function () { if (mine === fxSeq) fxShow("", "muted"); });
+      }, 250);
+    };
+    [fxFrom, fxTo, fxAmount].forEach(function (el) {
+      el.addEventListener("input", fxUpdate);
+      el.addEventListener("change", fxUpdate);
+    });
+    fxUpdate();
+  }
+
   // Profile menu: close on outside click or Escape (opening/closing itself is native <details>).
   document.querySelectorAll("details[data-menu]").forEach(function (menu) {
     document.addEventListener("click", function (ev) {
