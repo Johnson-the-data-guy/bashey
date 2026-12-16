@@ -282,16 +282,20 @@ def logout(ctx: Ctx = Depends(current), csrf_token: str = Form("")):
 
 
 @router.get("/home")
-def home(ctx: Ctx = Depends(signed_in)):
+def home(background: BackgroundTasks, ctx: Ctx = Depends(signed_in)):
     money_in, money_out = ledger.month_totals(ctx.db, ctx.account.id)
     progress = ledger.setup_progress(ctx.db, ctx.account.id)
     recent = ledger.activity(ctx.db, ctx.account.id, limit=5)
     ctx.db.commit()
+    rates = _fx_rates(ctx, background)
+    balances = _balances(ctx)
     biggest = max(money_in, money_out, 1)
     return render(
         ctx,
         "home.html",
         tab="home",
+        rates=_rates_card(rates),
+        foreign=[(cur, balances[cur]) for cur in FOREIGN_CURRENCIES if balances[cur]],
         recent=recent,
         progress=progress,
         money_in=money_in,

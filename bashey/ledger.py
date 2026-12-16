@@ -19,7 +19,19 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, func, select, update
+from sqlalchemy import (
+    BigInteger,
+    String,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    null,
+    select,
+    union_all,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
@@ -590,68 +602,124 @@ def fail_stale_fundings(
 @dataclass
 class ActivityRow:
     direction: str
-    amount_kobo: int
+    amount_kobo: int  # minor units of `currency`
     counterparty: str
     counterparty_account: str  # full number; templates only ever show it masked
     note: str
     reference: str
-    kind: str  # transfer | funding
+    kind: str  # transfer | funding | conversion
     created_at: datetime
     simulated: bool = False
+    currency: str = "NGN"
+    # Conversions only: what the user received
+    to_amount: int | None = None
+    to_currency: str = ""
 
 
-ACTIVITY_FILTERS = ("all", "transfers", "deposits")
+ACTIVITY_FILTERS = ("all", "transfers", "deposits", "conversions")
 
 
 def activity(
     db: Session, account_id: uuid.UUID, *, limit: int = 50, offset: int = 0, kind: str = "all"
 ) -> list[ActivityRow]:
+    """Newest first: the NGN account's transfers and deposits, plus one row per conversion by
+    the account's owner (any pair of currencies, showing both amounts). The ledger legs of a
+    conversion are not listed separately."""
     cp = aliased(Account)
-    stmt = (
+    ledger_rows = (
         select(
-            LedgerEntry.direction,
-            LedgerEntry.amount_kobo,
-            LedgerEntry.note,
-            LedgerEntry.created_at,
-            LedgerEntry.funding_id,
-            cp.display_name,
-            cp.account_number,
-            Funding.provider,
+            literal("ledger").label("src"),
+            LedgerEntry.direction.label("direction"),
+            LedgerEntry.amount_kobo.label("amount"),
+            LedgerEntry.currency.label("currency"),
+            LedgerEntry.note.label("note"),
+            LedgerEntry.created_at.label("created_at"),
+            (LedgerEntry.funding_id.is_not(None)).label("is_funding"),
+            cp.display_name.label("cp_name"),
+            cp.account_number.label("cp_number"),
+            Funding.provider.label("provider"),
             func.coalesce(Transfer.reference, Funding.reference).label("reference"),
+            cast(null(), BigInteger).label("to_amount"),
+            cast(null(), String).label("to_currency"),
         )
         .join(cp, cp.id == LedgerEntry.counterparty_account_id)
         .outerjoin(Transfer, Transfer.id == LedgerEntry.transfer_id)
         .outerjoin(Funding, Funding.id == LedgerEntry.funding_id)
-        .where(LedgerEntry.account_id == account_id)
-        .order_by(LedgerEntry.created_at.desc(), LedgerEntry.id.desc())
+        .where(LedgerEntry.account_id == account_id, LedgerEntry.conversion_id.is_(None))
+    )
+    if kind == "transfers":
+        ledger_rows = ledger_rows.where(LedgerEntry.transfer_id.is_not(None))
+    elif kind == "deposits":
+        ledger_rows = ledger_rows.where(LedgerEntry.funding_id.is_not(None))
+    owner = select(Account.user_id).where(Account.id == account_id).scalar_subquery()
+    conversion_rows = select(
+        literal("conversion").label("src"),
+        literal("debit").label("direction"),
+        Conversion.from_amount.label("amount"),
+        Conversion.from_currency.label("currency"),
+        literal("").label("note"),
+        Conversion.created_at.label("created_at"),
+        literal(False).label("is_funding"),
+        literal("").label("cp_name"),
+        literal("").label("cp_number"),
+        cast(null(), String).label("provider"),
+        Conversion.reference.label("reference"),
+        Conversion.to_amount.label("to_amount"),
+        Conversion.to_currency.label("to_currency"),
+    ).where(Conversion.user_id == owner)
+
+    if kind in ("transfers", "deposits"):
+        parts = [ledger_rows]
+    elif kind == "conversions":
+        parts = [conversion_rows]
+    else:
+        parts = [ledger_rows, conversion_rows]
+    rows = union_all(*parts).subquery() if len(parts) > 1 else parts[0].subquery()
+    stmt = (
+        select(rows)
+        .order_by(rows.c.created_at.desc(), rows.c.reference.desc())
         .limit(limit)
         .offset(offset)
     )
-    if kind == "transfers":
-        stmt = stmt.where(LedgerEntry.transfer_id.is_not(None))
-    elif kind == "deposits":
-        stmt = stmt.where(LedgerEntry.funding_id.is_not(None))
     out = []
     for r in db.execute(stmt):
-        is_funding = r.funding_id is not None
+        if r.src == "conversion":
+            out.append(
+                ActivityRow(
+                    direction="debit",
+                    amount_kobo=r.amount,
+                    counterparty=f"{r.currency} to {r.to_currency}",
+                    counterparty_account="",
+                    note="",
+                    reference=r.reference,
+                    kind="conversion",
+                    created_at=r.created_at,
+                    currency=r.currency,
+                    to_amount=r.to_amount,
+                    to_currency=r.to_currency,
+                )
+            )
+            continue
         out.append(
             ActivityRow(
                 direction=r.direction,
-                amount_kobo=r.amount_kobo,
-                counterparty="Wallet funding" if is_funding else r.display_name,
-                counterparty_account="" if is_funding else r.account_number,
-                note="" if is_funding else r.note,
+                amount_kobo=r.amount,
+                counterparty="Wallet funding" if r.is_funding else r.cp_name,
+                counterparty_account="" if r.is_funding else r.cp_number,
+                note="" if r.is_funding else r.note,
                 reference=r.reference,
-                kind="funding" if is_funding else "transfer",
+                kind="funding" if r.is_funding else "transfer",
                 created_at=r.created_at,
                 simulated=r.provider == "simulated",
+                currency=r.currency,
             )
         )
     return out
 
 
 def month_totals(db: Session, account_id: uuid.UUID) -> tuple[int, int]:
-    """(money_in, money_out) in kobo for the current calendar month, Lagos time."""
+    """(money_in, money_out) in kobo for the current calendar month, Lagos time. Conversions
+    are left out: moving money between your own wallets is neither."""
     now = datetime.now(LAGOS)
     start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     end = (start + timedelta(days=32)).replace(day=1)
@@ -672,6 +740,7 @@ def month_totals(db: Session, account_id: uuid.UUID) -> tuple[int, int]:
         ).where(
             and_(
                 LedgerEntry.account_id == account_id,
+                LedgerEntry.conversion_id.is_(None),  # moving ₦ into $ isn't spending
                 LedgerEntry.created_at >= start,
                 LedgerEntry.created_at < end,
             )

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import tx_row, avatar %}
+{% from "_macros.html" import tx_row, avatar, rates_card %}
 {% block title %}Home{% endblock %}
 {% block content %}
 {# 1. Greeting #}
@@ -110,11 +110,14 @@
   {% endif %}
 </section>
 
-{# 7. More from Bashey #}
+{# 7. Exchange rates and foreign balances (FX wallets) #}
+{{ rates_card(rates, foreign) }}
+
+{# 8. More from Bashey #}
 <section class="reveal mt-8">
   <h2 class="mb-3 font-semibold">More from Bashey</h2>
   <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-    {% for icon, label in [("arrow-left-right", "FX exchange"), ("store", "POS for merchants"), ("credit-card", "Virtual cards"), ("smartphone", "Bills & airtime"), ("piggy-bank", "Savings"), ("landmark", "Loans")] %}
+    {% for icon, label in [("store", "POS for merchants"), ("credit-card", "Virtual cards"), ("smartphone", "Bills & airtime"), ("piggy-bank", "Savings"), ("landmark", "Loans")] %}
     <button type="button" class="card flex flex-col items-start gap-3 p-4 text-left transition hover:-translate-y-0.5" data-toast="{{ label }}: coming soon">
       <span class="grid h-10 w-10 place-items-center rounded-2xl bg-accent/10 text-accent"><i data-lucide="{{ icon }}" class="h-5 w-5"></i></span>
       <span class="text-sm font-medium leading-tight">{{ label }}</span>

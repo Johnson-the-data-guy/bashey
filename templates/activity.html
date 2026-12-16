@@ -5,10 +5,10 @@
 <h1 class="reveal text-2xl font-bold">Activity</h1>
 <p class="reveal mt-1 text-sm muted">Every transaction, newest first.</p>
 
-<nav class="reveal mt-5 flex gap-2" aria-label="Filter">
-  {% for key, label in [("all", "All"), ("transfers", "Transfers"), ("deposits", "Deposits")] %}
+<nav class="reveal mt-5 flex gap-2 overflow-x-auto" aria-label="Filter">
+  {% for key, label in [("all", "All"), ("transfers", "Transfers"), ("deposits", "Deposits"), ("conversions", "Conversions")] %}
   <a href="/activity{{ '' if key == 'all' else '?type=' ~ key }}"
-     class="rounded-full border px-4 py-1.5 text-sm font-medium transition {{ 'border-transparent bg-ink text-white dark:bg-white dark:text-ink' if kind == key else 'border-black/10 text-zinc-600 hover:text-ink dark:border-white/15 dark:text-zinc-400 dark:hover:text-white' }}"
+     class="shrink-0 rounded-full border px-4 py-1.5 text-sm font-medium transition {{ 'border-transparent bg-ink text-white dark:bg-white dark:text-ink' if kind == key else 'border-black/10 text-zinc-600 hover:text-ink dark:border-white/15 dark:text-zinc-400 dark:hover:text-white' }}"
      {% if kind == key %}aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>

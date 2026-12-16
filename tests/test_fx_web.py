@@ -1,6 +1,7 @@
 """FX pages: form, live quote, confirm sheet, success, receipts, stale and changed rates."""
 
 import re
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -215,3 +216,107 @@ def test_old_rates_refreshed_after_the_response(app, db, make_user, login, monke
     assert calls == [fx.API_URL]  # …and the refresh ran after it
     assert db.scalar(select(func.count()).select_from(FxRate)) == 2
     assert fx.latest(db).id != old.id
+
+
+def _convert(db, user, frm, to, amount, rates):
+    from bashey import ledger
+
+    return ledger.convert(
+        db,
+        user_id=user.id,
+        from_currency=frm,
+        to_currency=to,
+        amount_minor=amount,
+        fx_rate_id=rates.id,
+        idempotency_key=uuid.uuid4().hex,
+    ).conversion
+
+
+def test_home_rates_card_and_foreign_balances(app, db, make_user, login):
+    alice, _ = make_user(balance_kobo=10_000_000)
+    _convert(db, alice, "NGN", "USD", 1_250_000, store_rates(db))
+    with TestClient(app) as client:
+        login(client, alice)
+        home = client.get("/home").text
+    for text in (
+        "Exchange rates",
+        "₦ per $1",
+        "₦1,250.00",
+        "₦ per £1",
+        "₦2,000.00",
+        "₦ per €1",
+        "₦1,600.00",
+        "Africa/Lagos",
+        "Rates by ExchangeRate-API",
+        "USD wallet",
+        "$10.00",
+    ):
+        assert text in home, text
+    assert "GBP wallet" not in home and "EUR wallet" not in home  # zero balances hidden
+    assert "FX exchange" not in home  # the "Coming soon" tile is gone
+    assert "Virtual cards" in home  # the other tiles stay
+
+
+def test_home_shows_stale_rates_with_a_warning(app, db, make_user, login):
+    alice, _ = make_user()
+    store_rates(db, age=timedelta(hours=49))
+    with TestClient(app) as client:
+        login(client, alice)
+        home = client.get("/home").text
+    assert "₦1,250.00" in home and "more than 48 hours old" in home
+
+
+def test_activity_shows_conversions_with_both_amounts(app, db, make_user, login):
+    from bashey import ledger
+
+    alice, a_ngn = make_user(balance_kobo=10_000_000)
+    bob, b_ngn = make_user("Bob Bello")
+    r = store_rates(db)
+    ledger.make_transfer(
+        db,
+        sender_account_id=a_ngn.id,
+        recipient_account_number=b_ngn.account_number,
+        amount_kobo=50_000,
+        note="lunch",
+        idempotency_key=uuid.uuid4().hex,
+    )
+    c1 = _convert(db, alice, "NGN", "USD", 1_250_000, r)
+    c2 = _convert(db, alice, "USD", "GBP", 500, r)  # no NGN leg at all
+
+    rows = ledger.activity(db, a_ngn.id)
+    assert [x.kind for x in rows] == ["conversion", "conversion", "transfer", "funding"]
+    assert (rows[1].amount_kobo, rows[1].currency, rows[1].to_amount, rows[1].to_currency) == (
+        1_250_000,
+        "NGN",
+        1_000,
+        "USD",
+    )
+    assert [x.kind for x in ledger.activity(db, a_ngn.id, kind="conversions")] == [
+        "conversion",
+        "conversion",
+    ]
+    assert [x.kind for x in ledger.activity(db, a_ngn.id, kind="transfers")] == ["transfer"]
+    assert ledger.activity(db, b_ngn.id, kind="conversions") == []  # Bob sees none of Alice's
+
+    # Monthly totals ignore conversions: in = the deposit, out = the transfer.
+    assert ledger.month_totals(db, a_ngn.id) == (10_000_000, 50_000)
+
+    with TestClient(app) as client:
+        login(client, alice)
+        page = client.get("/activity").text
+        for text in (
+            "Converted NGN to USD",
+            "−₦12,500.00",
+            "+$10.00",
+            "Converted USD to GBP",
+            "−$5.00",
+            "+£3.12",
+            c1.reference,
+            c2.reference,
+            "Bob Bello",
+        ):
+            assert text in page, text
+        only = client.get("/activity?type=conversions").text
+        assert "Converted NGN to USD" in only and "Bob Bello" not in only
+        assert "Converted" not in client.get("/activity?type=transfers").text
+        assert "Converted NGN to USD" in client.get("/home").text  # recent transactions
