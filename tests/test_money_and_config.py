@@ -17,6 +17,7 @@ from bashey.money import AmountError, format_naira, parse_naira
         ("0.01", 1),
         ("₦2,000", 200_000),
         ("10000000", 1_000_000_000),
+        ("100000000", 10_000_000_000),  # exactly the ₦100m limit
     ],
 )
 def test_parse_naira(raw, kobo):
@@ -25,11 +26,16 @@ def test_parse_naira(raw, kobo):
 
 
 @pytest.mark.parametrize(
-    "raw", ["", "0", "0.00", "-5", "1.234", "abc", "1e3", "10000000.01", "NaN"]
+    "raw", ["", "0", "0.00", "-5", "1.234", "abc", "1e3", "100000000.01", "1000000000", "NaN"]
 )
 def test_parse_naira_rejects(raw):
     with pytest.raises(AmountError):
         parse_naira(raw)
+
+
+def test_limit_message_names_the_limit():
+    with pytest.raises(AmountError, match="₦100,000,000 limit"):
+        parse_naira("100000000.01")
 
 
 def test_paystack_initialize_offers_card_only(monkeypatch):
