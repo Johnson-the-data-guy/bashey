@@ -238,6 +238,9 @@ class WebSession(Base):
     data: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    # Last recorded activity, for the idle timeout. Written at most once a minute; NULL on
+    # sessions from before migration 0005 until their next request.
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class LoginEvent(Base):
