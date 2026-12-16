@@ -332,6 +332,7 @@ def credit_funding(db: Session, *, reference: str, amount_kobo: int, currency: s
 
 # Paystack verify statuses after which the payment can no longer succeed.
 FAILED_PROVIDER_STATUSES = frozenset({"failed", "abandoned"})
+STALE_FUNDING_AFTER = timedelta(hours=1)
 
 
 def fail_funding(db: Session, *, reference: str) -> bool:
@@ -352,6 +353,33 @@ def fail_funding(db: Session, *, reference: str) -> bool:
     except Exception:
         db.rollback()
         raise
+
+
+def fail_stale_fundings(
+    db: Session, *, older_than: timedelta = STALE_FUNDING_AFTER, now: datetime | None = None
+) -> list[str]:
+    """Mark fundings still pending after `older_than` as failed. Returns their references.
+
+    Run periodically by the worker (bashey/worker.py). Never moves money.
+    """
+    cutoff = (now or datetime.now(UTC)) - older_than
+    try:
+        refs = list(
+            db.scalars(
+                update(Funding)
+                .where(Funding.status == "pending", Funding.created_at < cutoff)
+                .values(status="failed")
+                .returning(Funding.reference)
+                .execution_options(synchronize_session=False)
+            )
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    if refs:
+        log.info("stale fundings marked failed", extra={"count": len(refs)})
+    return refs
 
 
 # --------------------------------------------------------------------------- read models

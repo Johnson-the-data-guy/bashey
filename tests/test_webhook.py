@@ -5,10 +5,11 @@ import hmac
 import json
 import logging
 import threading
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from bashey import ledger
 from bashey.models import Funding, LedgerEntry
@@ -175,6 +176,45 @@ def test_callback_leaves_pending_when_verify_inconclusive(app, db, make_user, lo
             )
         db.refresh(f)
         assert f.status == "pending"
+
+
+def test_stale_pending_fundings_marked_failed(db, make_user):
+    _, acc = make_user(balance_kobo=10_000)  # one old *successful* funding: must stay success
+    old = pending_funding(db, acc, 50_000)
+    fresh = pending_funding(db, acc, 60_000)
+    two_hours_ago = datetime.now(UTC) - timedelta(hours=2)
+    db.execute(
+        update(Funding)
+        .where(Funding.id.in_([old.id]) | (Funding.status == "success"))
+        .values(created_at=two_hours_ago)
+    )
+    db.commit()
+
+    assert ledger.fail_stale_fundings(db) == [old.reference]
+    assert ledger.fail_stale_fundings(db) == []  # idempotent
+
+    statuses = dict(db.execute(select(Funding.reference, Funding.status)).all())
+    assert statuses[old.reference] == "failed"
+    assert statuses[fresh.reference] == "pending"
+    assert sorted(statuses.values()) == ["failed", "pending", "success"]
+    db.refresh(acc)
+    assert acc.balance_kobo == 10_000
+
+
+def test_worker_sweep_marks_stale_fundings(settings, db, make_user):
+    from bashey.worker import expire_stale_fundings
+
+    _, acc = make_user()
+    f = pending_funding(db, acc, 50_000)
+    db.execute(
+        update(Funding)
+        .where(Funding.id == f.id)
+        .values(created_at=datetime.now(UTC) - timedelta(minutes=61))
+    )
+    db.commit()
+    assert expire_stale_fundings(settings.database_url) == [f.reference]
+    db.refresh(f)
+    assert f.status == "failed"
 
 
 def test_late_success_webhook_never_credits_failed_funding(app, db, make_user, caplog):
