@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<section class="card mt-4 flex flex-col items-center p-8 text-center">
+  <svg viewBox="0 0 52 52" class="h-20 w-20" aria-hidden="true">
+    <circle class="check-ring" cx="26" cy="26" r="25" fill="#10b981"/>
+    <path class="check-path" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="M15 27l7 7 15-15"/>
+  </svg>
+  <h1 class="mt-5 text-2xl font-bold">{{ title }}</h1>
+  <p class="mt-2 text-sm muted">Use it to confirm transfers and conversions. We'll also email you to confirm this change.</p>
+  <div class="mt-6 grid w-full gap-3">
+    <a href="/home" class="btn-primary w-full">Back to home</a>
+  </div>
+</section>
+{% endblock %}

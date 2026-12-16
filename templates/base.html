@@ -77,6 +77,9 @@
               <p class="truncate text-xs muted">{{ user.email }}</p>
             </div>
             <div class="my-1 h-px bg-black/[0.06] dark:bg-white/10"></div>
+            <a href="{{ '/pin/change' if user.pin_hash else '/pin/set' }}" class="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium hover:bg-black/[0.04] dark:hover:bg-white/5">
+              <i data-lucide="key-round" class="h-[18px] w-[18px] muted"></i>Transaction PIN
+            </a>
             {% if support_href %}
             <a href="{{ support_href }}" class="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium hover:bg-black/[0.04] dark:hover:bg-white/5">
               <i data-lucide="life-buoy" class="h-[18px] w-[18px] muted"></i>Help &amp; support
