@@ -36,7 +36,8 @@ def snapshot(db) -> dict:
         " transfer_id, funding_id, note, created_at FROM ledger_entries ORDER BY id",
         "transfers": "SELECT * FROM transfers ORDER BY id",
         "fundings": "SELECT * FROM fundings ORDER BY id",
-        "users": "SELECT * FROM users ORDER BY id",
+        "users": "SELECT id, google_sub, email, name, avatar_url, created_at FROM users"
+        " ORDER BY id",
     }
     return {name: [tuple(r) for r in db.execute(text(sql))] for name, sql in q.items()}
 
