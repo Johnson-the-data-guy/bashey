@@ -152,7 +152,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):
-        if request.url.path.startswith(("/webhooks/", "/send/lookup")):
+        if request.url.path.startswith(
+            ("/webhooks/", "/send/lookup", "/session/status", "/session/ping")
+        ):
             return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
         return render_error(request, exc.status_code, str(exc.detail))
 

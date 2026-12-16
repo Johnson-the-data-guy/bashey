@@ -247,3 +247,78 @@ def test_purge_removes_idle_and_over_limit_sessions(settings, db, make_user):
     sess.purge_expired(db, settings)
     assert row(db, live[0]) is not None
     assert row(db, idle[0]) is None and row(db, old[0]) is None
+
+
+def clock_attrs(page: str) -> dict[str, int]:
+    tag = re.search(r'<dialog id="idle-dialog"[^>]*>', page).group(0)
+    return {k: int(v) for k, v in re.findall(r'data-(ends|hard|now)="(\d+)"', tag)}
+
+
+def test_signed_in_pages_carry_the_warning_dialog(app, db, make_user, login):
+    alice, _ = make_user()
+    with TestClient(app) as client:
+        assert "idle-dialog" not in client.get("/").text  # signed out: no dialog
+        login(client, alice)
+        page = client.get("/home").text
+    assert "You'll be signed out in <span data-idle-seconds>60</span> seconds" in html_text(page)
+    assert "Stay signed in" in page and 'action="/session/timeout"' in page
+    clock = clock_attrs(page)
+    r = row(db, alice)
+    ms = lambda dt: int(dt.timestamp() * 1000)  # noqa: E731
+    assert clock["ends"] == ms(r.last_seen_at + timedelta(minutes=10))
+    assert clock["hard"] == ms(r.created_at + timedelta(hours=12))
+    assert abs(clock["now"] - ms(datetime.now(UTC))) < 5_000
+
+
+def html_text(page: str) -> str:
+    return page.replace("&#39;", "'")
+
+
+def test_session_status_is_passive(app, db, make_user, login):
+    alice, _ = make_user()
+    with TestClient(app, follow_redirects=False) as client:
+        login(client, alice)
+        age(db, alice, last_seen=timedelta(minutes=9))
+        before = row(db, alice).last_seen_at
+        # No passive header on purpose: the path itself never counts as activity.
+        d = client.get("/session/status").json()
+        assert row(db, alice).last_seen_at == before
+        assert d["ends_at"] == int((before + timedelta(minutes=10)).timestamp() * 1000)
+        assert set(d) == {"ends_at", "hard_at", "now", "idle_minutes", "max_hours"}
+        age(db, alice, last_seen=timedelta(minutes=10))
+        r = client.get("/session/status", headers={"Accept": "application/json"})
+        assert r.status_code == 401 and r.json()["redirect"] == "/?signed_out=idle"
+
+
+def test_stay_signed_in_sends_one_activity_request(app, db, make_user, login):
+    alice, _ = make_user()
+    with TestClient(app, follow_redirects=False) as client:
+        csrf = login(client, alice)
+        age(db, alice, last_seen=timedelta(minutes=9))
+        assert client.post("/session/ping", data={"csrf_token": "forged"}).status_code == 403
+        age(db, alice, last_seen=timedelta(minutes=9))
+        d = client.post("/session/ping", data={"csrf_token": csrf}).json()
+        seen = row(db, alice).last_seen_at
+        assert seconds_ago(seen) < 5
+        assert d["ends_at"] == int((seen + timedelta(minutes=10)).timestamp() * 1000)
+        assert client.get("/home").status_code == 200  # still signed in
+
+
+def test_timeout_signs_out_and_says_why(app, db, make_user, login):
+    alice, _ = make_user()
+    with TestClient(app, follow_redirects=False) as client:
+        csrf = login(client, alice)
+        assert client.post("/session/timeout", data={"csrf_token": "forged"}).status_code == 403
+        assert row(db, alice) is not None
+        r = client.post("/session/timeout", data={"csrf_token": csrf})
+        assert r.status_code == 303 and r.headers["location"] == "/?signed_out=idle"
+        assert row(db, alice) is None
+        assert IDLE_MESSAGE in client.get("/?signed_out=idle").text
+        # Already gone (e.g. the server ended it first): same landing, no error.
+        r = client.post("/session/timeout", data={"csrf_token": csrf})
+        assert r.headers["location"] == "/?signed_out=idle"
+
+        csrf = login(client, alice)
+        age(db, alice, created=timedelta(hours=11, minutes=59, seconds=30))
+        r = client.post("/session/timeout", data={"csrf_token": csrf})
+        assert r.headers["location"] == "/?signed_out=limit"

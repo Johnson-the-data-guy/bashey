@@ -113,6 +113,11 @@ templates.env.filters.update(
 # --------------------------------------------------------------------------- request context
 
 
+# Never count as the user doing something, whatever the client sends: the idle dialog's status
+# check, and the sign-out it does when time runs out.
+PASSIVE_PATHS = ("/session/status", "/session/timeout")
+
+
 class LoginRequired(Exception):
     """Not signed in. `ended` says why a session just ended (sessions.ENDED_*), if one did."""
 
@@ -140,7 +145,8 @@ def current(request: Request, db: Session = Depends(get_db)) -> Ctx:
     settings: Settings = request.app.state.settings
     row, ended = sess.load(db, settings, request.cookies.get(sess.COOKIE_NAME))
     if row is not None:
-        sess.touch(db, row, passive=sess.is_passive(request))
+        passive = sess.is_passive(request) or request.url.path in PASSIVE_PATHS
+        sess.touch(db, row, passive=passive)
     user = account = None
     if row is not None and row.user_id is not None:
         user = db.get(User, row.user_id)
@@ -176,6 +182,7 @@ def render(ctx: Ctx, name: str, status_code: int = 200, **context) -> Response:
         "csrf_token": ctx.session.csrf_token if ctx.session else "",
         "paystack_enabled": ctx.settings.paystack_enabled,
         "nonce": ctx.request.state.csp_nonce,
+        "session_clock": session_clock(ctx) if ctx.user else None,
         "support_href": (
             support_mailto(
                 ctx.settings.support_email, ctx.account.account_number if ctx.account else None
@@ -187,6 +194,26 @@ def render(ctx: Ctx, name: str, status_code: int = 200, **context) -> Response:
     return templates.TemplateResponse(
         ctx.request, name, {**base, **context}, status_code=status_code
     )
+
+
+def _ms(dt: datetime) -> int:
+    return int(dt.timestamp() * 1000)
+
+
+def session_clock(ctx: Ctx) -> dict | None:
+    """For the idle warning in app.js, as epoch milliseconds: when the session ends if nothing
+    more happens, its hard 12-hour end, and the server's clock (the browser's may be off)."""
+    row = ctx.session
+    ends = sess.ends_at(ctx.settings, row) if row is not None else None
+    if ends is None:
+        return None
+    return {
+        "ends_at": _ms(ends),
+        "hard_at": _ms(sess.hard_end(ctx.settings, row)),
+        "now": _ms(datetime.now(UTC)),
+        "idle_minutes": ctx.settings.session_idle_minutes,
+        "max_hours": ctx.settings.session_max_hours,
+    }
 
 
 def render_error(request: Request, status_code: int, message: str) -> Response:
@@ -1226,3 +1253,37 @@ def pin_forgot(
 def pin_done(ctx: Ctx = Depends(signed_in), k: str = Query("set", max_length=10)):
     titles = {"set": "PIN set", "changed": "PIN changed", "reset": "New PIN set"}
     return render(ctx, "pin_done.html", tab="home", title=titles.get(k, "PIN saved"))
+
+
+# --------------------------------------------------------------------------- session timeout
+# The warning dialog in app.js. The server row decides when a session ends; these only let the
+# page ask when that is, extend it on "Stay signed in", and sign out when the time is up.
+
+
+@router.get("/session/status")
+def session_status(ctx: Ctx = Depends(signed_in)):
+    """Passive (PASSIVE_PATHS): checking doesn't extend the session."""
+    return JSONResponse(session_clock(ctx))
+
+
+@router.post("/session/ping")
+def session_ping(ctx: Ctx = Depends(signed_in), csrf_token: str = Form("")):
+    """The dialog's "Stay signed in". Not passive, so current() has just recorded activity."""
+    check_csrf(ctx, csrf_token)
+    return JSONResponse(session_clock(ctx))
+
+
+@router.post("/session/timeout")
+def session_timeout(ctx: Ctx = Depends(current), csrf_token: str = Form("")):
+    """The dialog's time ran out with no answer: sign out now and say why."""
+    if ctx.session is None or ctx.user is None:
+        return RedirectResponse(f"/?signed_out={ctx.ended or sess.ENDED_IDLE}", status_code=303)
+    check_csrf(ctx, csrf_token)
+    hard = sess.hard_end(ctx.settings, ctx.session)
+    near_hard = hard - datetime.now(UTC) <= timedelta(seconds=90)
+    reason = sess.ENDED_LIMIT if near_hard else sess.ENDED_IDLE
+    sess.destroy(ctx.db, ctx.session)
+    log.info("session timed out", extra={"event": reason})
+    response = RedirectResponse(f"/?signed_out={reason}", status_code=303)
+    sess.clear_cookie(response, ctx.settings)
+    return response

@@ -88,8 +88,7 @@ def load(
 def _ended(settings: Settings, row: WebSession, now: datetime) -> str | None:
     if row.user_id is None:  # pre-login: only its short TTL
         return ENDED_LIMIT if row.expires_at <= now else None
-    # expires_at covers new sessions; created_at + max_age also caps 7-day ones from before.
-    if now >= min(row.expires_at, row.created_at + max_age(settings)):
+    if now >= hard_end(settings, row):
         return ENDED_LIMIT
     # NULL: a session from before the idle timeout that hasn't been seen since (see touch()).
     if row.last_seen_at is not None and now - row.last_seen_at >= idle_limit(settings):
@@ -117,12 +116,17 @@ def touch(db: Session, row: WebSession, *, passive: bool, now: datetime | None =
     db.refresh(row, ["last_seen_at"])
 
 
+def hard_end(settings: Settings, row: WebSession) -> datetime:
+    """The absolute end, whatever the activity. expires_at covers new sessions; created_at +
+    max_age also caps the 7-day sessions from before the limit existed."""
+    return min(row.expires_at, row.created_at + max_age(settings))
+
+
 def ends_at(settings: Settings, row: WebSession) -> datetime | None:
     """When this signed-in session will end if nothing more happens (for the idle warning)."""
     if row.user_id is None or row.last_seen_at is None:
         return None
-    hard = min(row.expires_at, row.created_at + max_age(settings))
-    return min(hard, row.last_seen_at + idle_limit(settings))
+    return min(hard_end(settings, row), row.last_seen_at + idle_limit(settings))
 
 
 def is_passive(request) -> bool:
