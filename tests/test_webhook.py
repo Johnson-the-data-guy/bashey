@@ -1,10 +1,12 @@
-"""Paystack webhook: signature check and idempotent crediting."""
+"""Paystack webhook and callback: signature check, idempotent crediting, failed fundings."""
 
 import hashlib
 import hmac
 import json
+import logging
 import threading
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
@@ -136,3 +138,71 @@ def test_callback_page_never_credits(app, db, make_user, login, monkeypatch):
     assert page.status_code == 200 and "Confirming payment" in page.text
     db.refresh(acc)
     assert acc.balance_kobo == 0  # …but only the signed webhook moves money
+
+
+@pytest.mark.parametrize("provider_status", ["failed", "abandoned"])
+def test_callback_marks_failed_when_verify_says_failed(
+    app, db, make_user, login, monkeypatch, provider_status
+):
+    user, acc = make_user()
+    f = pending_funding(db, acc, 50_000)
+    from bashey import paystack
+
+    monkeypatch.setattr(paystack, "verify", lambda secret, ref: provider_status)
+    with TestClient(app) as client:
+        login(client, user)
+        page = client.get(f"/fund/callback?reference={f.reference}")
+    assert page.status_code == 200
+    assert "Payment failed" in page.text and ">Failed<" in page.text
+    assert 'http-equiv="refresh"' not in page.text
+    db.refresh(f)
+    assert f.status == "failed" and f.credited_at is None
+    db.refresh(acc)
+    assert acc.balance_kobo == 0
+
+
+def test_callback_leaves_pending_when_verify_inconclusive(app, db, make_user, login, monkeypatch):
+    user, acc = make_user()
+    f = pending_funding(db, acc, 50_000)
+    from bashey import paystack
+
+    for status in (None, "ongoing"):  # Paystack unreachable, or payment still in progress
+        monkeypatch.setattr(paystack, "verify", lambda secret, ref, s=status: s)
+        with TestClient(app) as client:
+            login(client, user)
+            assert (
+                "Confirming payment" in client.get(f"/fund/callback?reference={f.reference}").text
+            )
+        db.refresh(f)
+        assert f.status == "pending"
+
+
+def test_late_success_webhook_never_credits_failed_funding(app, db, make_user, caplog):
+    _, acc = make_user()
+    f = pending_funding(db, acc, 50_000)
+    assert ledger.fail_funding(db, reference=f.reference) is True
+    assert ledger.fail_funding(db, reference=f.reference) is False  # already failed
+
+    raw, headers = signed(charge(f.reference, 50_000))
+    with TestClient(app) as client:
+        assert client.post("/webhooks/paystack", content=raw, headers=headers).json() == {
+            "status": "ignored"
+        }
+    # The app's logging setup replaces caplog's handler, so check the log line directly.
+    with caplog.at_level(logging.WARNING, logger="bashey.ledger"):
+        assert ledger.credit_funding(db, reference=f.reference, amount_kobo=50_000) == "ignored"
+    assert any(
+        r.getMessage() == "charge for failed funding ignored" and r.reference == f.reference
+        for r in caplog.records
+    )
+
+    db.refresh(f)
+    assert f.status == "failed" and f.credited_at is None
+    db.refresh(acc)
+    assert acc.balance_kobo == 0
+    assert (
+        db.scalar(
+            select(func.count()).select_from(LedgerEntry).where(LedgerEntry.funding_id == f.id)
+        )
+        == 0
+    )
