@@ -37,6 +37,7 @@ def initialize(
                 "reference": reference,
                 "currency": "NGN",
                 "callback_url": callback_url,
+                "channels": ["card"],  # checkout offers card payment only
             },
             timeout=TIMEOUT,
         )

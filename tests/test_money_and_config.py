@@ -1,5 +1,6 @@
 """Pure tests: no database needed."""
 
+import httpx
 import pytest
 
 from bashey import paystack
@@ -29,6 +30,29 @@ def test_parse_naira(raw, kobo):
 def test_parse_naira_rejects(raw):
     with pytest.raises(AmountError):
         parse_naira(raw)
+
+
+def test_paystack_initialize_offers_card_only(monkeypatch):
+    sent = {}
+
+    def fake_post(url, *, headers, json, timeout):
+        sent.update(url=url, body=json)
+        return httpx.Response(
+            200, json={"status": True, "data": {"authorization_url": "https://checkout/x"}}
+        )
+
+    monkeypatch.setattr(paystack.httpx, "post", fake_post)
+    url = paystack.initialize(
+        "sk_test_x",
+        email="a@example.com",
+        amount_kobo=150_000,
+        reference="BSH-F-1",
+        callback_url="http://testserver/fund/callback",
+    )
+    assert url == "https://checkout/x"
+    assert sent["url"].endswith("/transaction/initialize")
+    assert sent["body"]["channels"] == ["card"]
+    assert sent["body"]["amount"] == 150_000 and sent["body"]["currency"] == "NGN"
 
 
 def test_format_naira():
