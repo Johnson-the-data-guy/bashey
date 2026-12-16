@@ -52,7 +52,7 @@ def _set(db, user, pin=PIN):
 
 @needs_db
 def test_set_pin_page(app, db, make_user, login):
-    alice, _ = make_user()
+    alice, _ = make_user(pin=None)
     with TestClient(app, follow_redirects=False) as client:
         csrf = login(client, alice)
         page = client.get("/pin/set")
@@ -88,7 +88,7 @@ def test_set_pin_page(app, db, make_user, login):
 
 @needs_db
 def test_set_pin_returns_to_next(app, make_user, login):
-    alice, _ = make_user()
+    alice, _ = make_user(pin=None)
     target = "/send/amount?account=1234567890"
     with TestClient(app, follow_redirects=False) as client:
         csrf = login(client, alice)
@@ -103,7 +103,7 @@ def test_set_pin_returns_to_next(app, make_user, login):
 
 @needs_db
 def test_change_pin_requires_the_current_pin(app, db, make_user, login):
-    alice, _ = make_user()
+    alice, _ = make_user(pin=None)
     _set(db, alice)
     with TestClient(app, follow_redirects=False) as client:
         csrf = login(client, alice)
@@ -136,7 +136,7 @@ def test_change_pin_requires_the_current_pin(app, db, make_user, login):
 
 @needs_db
 def test_change_pin_counts_toward_the_lock(app, db, make_user, login):
-    alice, _ = make_user()
+    alice, _ = make_user(pin=None)
     _set(db, alice)
     with TestClient(app) as client:
         csrf = login(client, alice)
@@ -168,7 +168,7 @@ def _age_session(db, minutes):
 
 @needs_db
 def test_forgot_pin_needs_a_recent_google_sign_in(app, db, make_user, login):
-    alice, _ = make_user()
+    alice, _ = make_user(pin=None)
     _set(db, alice)
     for _ in range(5):  # locked out too: a reset must clear that
         pins.verify(db, user_id=alice.id, pin="000001", pepper=PEPPER)

@@ -543,6 +543,50 @@ async def paystack_webhook(request: Request, background: BackgroundTasks):
     return {"status": result}
 
 
+# --------------------------------------------------------------------------- PIN gate
+
+
+def _needs_pin_setup(ctx: Ctx, back: str) -> Response | None:
+    """Users without a transaction PIN go to /pin/set first, then back to `back`."""
+    if pins.has_pin(ctx.user):
+        return None
+    return RedirectResponse(
+        "/pin/set?" + urlencode({"next": safe_next(back) or ""}), status_code=303
+    )
+
+
+def _here(ctx: Ctx) -> str:
+    url = ctx.request.url
+    return url.path + (f"?{url.query}" if url.query else "")
+
+
+def _check_pin(ctx: Ctx, pin: str) -> pins.PinCheck:
+    """Verify the PIN in its own transaction, before any money row is touched."""
+    check = pins.verify(ctx.db, user_id=ctx.user.id, pin=pin, pepper=ctx.settings.pin_pepper)
+    if not check.ok:
+        ctx.db.refresh(ctx.user)  # attempts / lock as just recorded
+        log.info("transaction pin rejected", extra={"event": check.code})
+    return check
+
+
+def _pin_state(ctx: Ctx) -> dict:
+    """Template context for the PIN field on a confirm sheet."""
+    locked = pins.is_locked(ctx.user)
+    return {
+        "pin_locked": locked,
+        "pin_error": pins.lock_message(ctx.user.pin_locked_until) if locked else None,
+    }
+
+
+def _pin_status(check: pins.PinCheck) -> int:
+    return 423 if check.code == "locked" else 422
+
+
+def _send_back(account: str) -> str:
+    number = (account or "").strip()
+    return f"/send/amount?account={number}" if ledger.ACCOUNT_NUMBER_RE.match(number) else "/send"
+
+
 # --------------------------------------------------------------------------- send
 
 
@@ -561,6 +605,8 @@ def _recipient_or_error(ctx: Ctx, number: str) -> tuple[Account | None, str | No
 
 @router.get("/send")
 def send_start(ctx: Ctx = Depends(signed_in), account: str = Query("", max_length=20)):
+    if redirect := _needs_pin_setup(ctx, _here(ctx)):
+        return redirect
     return render(ctx, "send_recipient.html", tab="send", number=account, error=None)
 
 
@@ -574,6 +620,8 @@ def send_lookup(ctx: Ctx = Depends(signed_in), account: str = Query("", max_leng
 
 @router.get("/send/amount")
 def send_amount(ctx: Ctx = Depends(signed_in), account: str = Query("", max_length=20)):
+    if redirect := _needs_pin_setup(ctx, _here(ctx)):
+        return redirect
     recipient, error = _recipient_or_error(ctx, account)
     if recipient is None:
         return render(
@@ -593,6 +641,8 @@ def send_review(
     note: str = Form(""),
 ):
     check_csrf(ctx, csrf_token)
+    if redirect := _needs_pin_setup(ctx, _send_back(account)):
+        return redirect
     recipient, error = _recipient_or_error(ctx, account)
     if recipient is None:
         return render(
@@ -622,6 +672,7 @@ def send_review(
         amount_kobo=kobo,
         note=clean,
         idempotency_key=uuid.uuid4().hex,
+        **_pin_state(ctx),
     )
 
 
@@ -634,12 +685,42 @@ def send_confirm(
     amount_kobo: str = Form(""),
     note: str = Form(""),
     idempotency_key: str = Form(""),
+    pin: str = Form(""),
 ):
     check_csrf(ctx, csrf_token)
     try:
         kobo = int(amount_kobo)
     except ValueError:
         kobo = 0
+    if redirect := _needs_pin_setup(ctx, _send_back(account)):
+        return redirect
+    # The PIN is checked first, in its own transaction. A wrong or locked PIN re-shows the same
+    # sheet with the same idempotency key: no account row is locked and nothing moves.
+    check = _check_pin(ctx, pin)
+    if not check.ok:
+        recipient = ledger.find_account_by_number(ctx.db, account)
+        ctx.db.commit()
+        if recipient is None:
+            return render(
+                ctx,
+                "send_recipient.html",
+                tab="send",
+                number=account,
+                error="No Bashey account has that number",
+                status_code=422,
+            )
+        return render(
+            ctx,
+            "send_confirm.html",
+            tab="send",
+            recipient=recipient,
+            amount_kobo=kobo,
+            note=note,
+            idempotency_key=idempotency_key,
+            pin_locked=check.code == "locked",
+            pin_error=check.message,
+            status_code=_pin_status(check),
+        )
     try:
         result = ledger.make_transfer(
             ctx.db,
@@ -788,8 +869,18 @@ def _fx_form(
 
 
 def _render_fx_confirm(
-    ctx: Ctx, q: fx.Quote, idempotency_key: str, notice: str | None = None, status_code=200
+    ctx: Ctx,
+    q: fx.Quote,
+    idempotency_key: str,
+    notice: str | None = None,
+    status_code=200,
+    check: pins.PinCheck | None = None,
 ):
+    pin_context = (
+        {"pin_locked": check.code == "locked", "pin_error": check.message}
+        if check is not None
+        else _pin_state(ctx)
+    )
     return render(
         ctx,
         "fx_confirm.html",
@@ -801,7 +892,13 @@ def _render_fx_confirm(
         idempotency_key=idempotency_key,
         notice=notice,
         status_code=status_code,
+        **pin_context,
     )
+
+
+def _fx_back(frm: str, to: str, amount: str) -> str:
+    params = {"from": frm, "to": to, "amount": amount}
+    return "/fx?" + urlencode({k: v for k, v in params.items() if v and len(v) <= 20})
 
 
 @router.get("/fx")
@@ -812,6 +909,8 @@ def fx_page(
     to: str = Query("USD", max_length=3),
     amount: str = Query("", max_length=20),
 ):
+    if redirect := _needs_pin_setup(ctx, _here(ctx)):
+        return redirect
     return _fx_form(ctx, background, frm, to, amount)
 
 
@@ -855,6 +954,8 @@ def fx_review(
     amount: str = Form(""),
 ):
     check_csrf(ctx, csrf_token)
+    if redirect := _needs_pin_setup(ctx, _fx_back(frm, to, amount)):
+        return redirect
     try:
         if frm not in CURRENCIES or to not in CURRENCIES:
             raise fx.FxError("bad_currency", "Choose NGN, USD, GBP or EUR")
@@ -880,12 +981,35 @@ def fx_confirm(
     amount_minor: str = Form(""),
     fx_rate_id: str = Form(""),
     idempotency_key: str = Form(""),
+    pin: str = Form(""),
 ):
     check_csrf(ctx, csrf_token)
     try:
         minor, rate_id = int(amount_minor), int(fx_rate_id)
     except ValueError:
         minor, rate_id = 0, 0
+    if redirect := _needs_pin_setup(ctx, _fx_back(frm, to, _minor_text(minor))):
+        return redirect
+    # As for transfers: PIN first, in its own transaction; on failure nothing is locked or moved
+    # and the sheet comes back with the same idempotency key.
+    check = _check_pin(ctx, pin)
+    if not check.ok:
+        try:
+            q = fx.quote(fx.latest(ctx.db), frm, to, minor)
+            ctx.db.commit()
+        except fx.FxError as exc:
+            ctx.db.commit()
+            return _fx_form(
+                ctx, background, frm, to, _minor_text(minor), error=exc.message, status_code=422
+            )
+        notice = (
+            "The exchange rate has just updated. Check the new amount."
+            if q.rates_id != rate_id
+            else None
+        )
+        return _render_fx_confirm(
+            ctx, q, idempotency_key, notice, status_code=_pin_status(check), check=check
+        )
     try:
         result = ledger.convert(
             ctx.db,

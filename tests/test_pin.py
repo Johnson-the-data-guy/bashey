@@ -71,7 +71,7 @@ def _verify(db, user, pin=PIN, now=None):
 
 @needs_db
 def test_set_and_verify_pin(db, make_user):
-    user, _ = make_user()
+    user, _ = make_user(pin=None)
     assert _verify(db, user).code == "not_set"
     event = pins.set_pin(db, user_id=user.id, pin=PIN, pepper=PEPPER, kind="set")
     assert isinstance(event, PinEvent) and event.kind == "set"
@@ -88,7 +88,7 @@ def test_set_and_verify_pin(db, make_user):
 
 @needs_db
 def test_five_failures_lock_for_30_minutes_and_success_resets(db, make_user):
-    user, _ = make_user()
+    user, _ = make_user(pin=None)
     pins.set_pin(db, user_id=user.id, pin=PIN, pepper=PEPPER, kind="set")
     now = datetime.now(UTC)
 
@@ -120,7 +120,7 @@ def test_five_failures_lock_for_30_minutes_and_success_resets(db, make_user):
 
 @needs_db
 def test_setting_a_new_pin_clears_the_lock(db, make_user):
-    user, _ = make_user()
+    user, _ = make_user(pin=None)
     pins.set_pin(db, user_id=user.id, pin=PIN, pepper=PEPPER, kind="set")
     for _ in range(5):
         _verify(db, user, "000001")
@@ -132,7 +132,7 @@ def test_setting_a_new_pin_clears_the_lock(db, make_user):
 
 @needs_db
 def test_parallel_guesses_cannot_exceed_the_limit(Session, db, make_user):
-    user, _ = make_user()
+    user, _ = make_user(pin=None)
     pins.set_pin(db, user_id=user.id, pin=PIN, pepper=PEPPER, kind="set")
     results, barrier = [], threading.Barrier(12)
 

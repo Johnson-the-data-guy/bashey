@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import steps, avatar %}
+{% from "_macros.html" import steps, avatar, pin_input %}
 {% block title %}Confirm transfer{% endblock %}
 {% block content %}
 <h1 class="text-2xl font-bold">Confirm transfer</h1>
@@ -21,13 +21,20 @@
     {% if note %}<div class="flex justify-between gap-4"><span class="muted">Note</span><span class="truncate font-medium">{{ note }}</span></div>{% endif %}
     <div class="flex justify-between gap-4"><span class="muted">Fee</span><span class="font-medium">₦0.00</span></div>
   </div>
+  {% if pin_error %}<p class="error mt-6 text-center" role="alert">{{ pin_error }}</p>{% endif %}
   <form method="post" action="/send/confirm" class="mt-6" data-once>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="account" value="{{ recipient.account_number }}">
     <input type="hidden" name="amount_kobo" value="{{ amount_kobo }}">
     <input type="hidden" name="note" value="{{ note }}">
     <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
-    <button type="submit" class="btn-primary w-full">Confirm and send</button>
+    {% if not pin_locked %}
+    <div class="mb-4">
+      {{ pin_input("pin", "Transaction PIN", autofocus=true) }}
+      <p class="mt-2 text-right text-xs"><a href="/pin/forgot" class="font-medium text-accent">Forgot PIN?</a></p>
+    </div>
+    {% endif %}
+    <button type="submit" class="btn-primary w-full" {% if pin_locked %}disabled{% endif %}>Confirm and send</button>
   </form>
   <a href="/send/amount?account={{ recipient.account_number }}" class="btn-ghost mt-3 w-full">Edit</a>
 </section>

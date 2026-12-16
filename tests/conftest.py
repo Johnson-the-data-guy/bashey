@@ -104,11 +104,15 @@ def db(Session):
 
 
 _counter = iter(range(1, 10_000))
+TEST_PIN = "135790"
 
 
 @pytest.fixture
-def make_user(db):
-    def _make(name: str = "Ada Obi", balance_kobo: int = 0):
+def make_user(db, settings):
+    """Makes a user with an NGN account, and by default a transaction PIN (TEST_PIN).
+    pin=None makes a user who hasn't set one, like users from before PINs existed."""
+
+    def _make(name: str = "Ada Obi", balance_kobo: int = 0, pin: str | None = TEST_PIN):
         n = next(_counter)
         user = ledger.get_or_create_user(
             db, google_sub=f"sub-{n}", email=f"user{n}@example.com", name=name, avatar_url=None
@@ -124,6 +128,11 @@ def make_user(db):
             )
             db.refresh(account)
         db.commit()
+        if pin is not None:
+            from bashey import pin as pins
+
+            pins.set_pin(db, user_id=user.id, pin=pin, pepper=settings.pin_pepper, kind="set")
+            db.refresh(user)
         return user, account
 
     return _make
