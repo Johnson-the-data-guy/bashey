@@ -1,12 +1,15 @@
-"""Paystack webhook: signature check and idempotent crediting."""
+"""Paystack webhook and callback: signature check, idempotent crediting, failed fundings."""
 
 import hashlib
 import hmac
 import json
+import logging
 import threading
+from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from bashey import ledger
 from bashey.models import Funding, LedgerEntry
@@ -136,3 +139,118 @@ def test_callback_page_never_credits(app, db, make_user, login, monkeypatch):
     assert page.status_code == 200 and "Confirming payment" in page.text
     db.refresh(acc)
     assert acc.balance_kobo == 0  # …but only the signed webhook moves money
+
+
+@pytest.mark.parametrize("provider_status", ["failed", "abandoned"])
+def test_callback_marks_failed_when_verify_says_failed(
+    app, db, make_user, login, monkeypatch, provider_status
+):
+    user, acc = make_user()
+    f = pending_funding(db, acc, 50_000)
+    from bashey import paystack
+
+    monkeypatch.setattr(paystack, "verify", lambda secret, ref: provider_status)
+    with TestClient(app) as client:
+        login(client, user)
+        page = client.get(f"/fund/callback?reference={f.reference}")
+    assert page.status_code == 200
+    assert "Payment failed" in page.text and ">Failed<" in page.text
+    assert 'http-equiv="refresh"' not in page.text
+    db.refresh(f)
+    assert f.status == "failed" and f.credited_at is None
+    db.refresh(acc)
+    assert acc.balance_kobo == 0
+
+
+def test_callback_leaves_pending_when_verify_inconclusive(app, db, make_user, login, monkeypatch):
+    user, acc = make_user()
+    f = pending_funding(db, acc, 50_000)
+    from bashey import paystack
+
+    for status in (None, "ongoing"):  # Paystack unreachable, or payment still in progress
+        monkeypatch.setattr(paystack, "verify", lambda secret, ref, s=status: s)
+        with TestClient(app) as client:
+            login(client, user)
+            assert (
+                "Confirming payment" in client.get(f"/fund/callback?reference={f.reference}").text
+            )
+        db.refresh(f)
+        assert f.status == "pending"
+
+
+def test_stale_pending_fundings_marked_failed(db, make_user):
+    _, acc = make_user(balance_kobo=10_000)  # one old *successful* funding: must stay success
+    old = pending_funding(db, acc, 50_000)
+    fresh = pending_funding(db, acc, 60_000)
+    two_hours_ago = datetime.now(UTC) - timedelta(hours=2)
+    db.execute(
+        update(Funding)
+        .where(Funding.id.in_([old.id]) | (Funding.status == "success"))
+        .values(created_at=two_hours_ago)
+    )
+    db.commit()
+
+    assert ledger.fail_stale_fundings(db) == [old.reference]
+    assert ledger.fail_stale_fundings(db) == []  # idempotent
+
+    statuses = dict(db.execute(select(Funding.reference, Funding.status)).all())
+    assert statuses[old.reference] == "failed"
+    assert statuses[fresh.reference] == "pending"
+    assert sorted(statuses.values()) == ["failed", "pending", "success"]
+    db.refresh(acc)
+    assert acc.balance_kobo == 10_000
+
+
+def test_worker_sweep_marks_stale_fundings(settings, db, make_user):
+    from bashey.worker import expire_stale_fundings
+
+    _, acc = make_user()
+    f = pending_funding(db, acc, 50_000)
+    db.execute(
+        update(Funding)
+        .where(Funding.id == f.id)
+        .values(created_at=datetime.now(UTC) - timedelta(minutes=61))
+    )
+    db.commit()
+    assert expire_stale_fundings(settings.database_url) == [f.reference]
+    db.refresh(f)
+    assert f.status == "failed"
+
+
+def test_late_success_webhook_never_credits_failed_funding(app, db, make_user, caplog):
+    _, acc = make_user()
+    f = pending_funding(db, acc, 50_000)
+    assert ledger.fail_funding(db, reference=f.reference) is True
+    assert ledger.fail_funding(db, reference=f.reference) is False  # already failed
+
+    raw, headers = signed(charge(f.reference, 50_000))
+    with TestClient(app) as client:
+        assert client.post("/webhooks/paystack", content=raw, headers=headers).json() == {
+            "status": "ignored"
+        }
+    # Capture on the ledger logger itself: the app's logging setup swaps out the root handlers
+    # (caplog's included), and the in-process migrations' fileConfig() disables loggers that
+    # already exist, which in tests includes bashey.ledger.
+    ledger_log = logging.getLogger("bashey.ledger")
+    was_disabled, ledger_log.disabled = ledger_log.disabled, False
+    ledger_log.addHandler(caplog.handler)
+    try:
+        assert ledger.credit_funding(db, reference=f.reference, amount_kobo=50_000) == "ignored"
+    finally:
+        ledger_log.removeHandler(caplog.handler)
+        ledger_log.disabled = was_disabled
+    assert any(
+        r.getMessage() == "charge for failed funding ignored" and r.reference == f.reference
+        for r in caplog.records
+    )
+
+    db.refresh(f)
+    assert f.status == "failed" and f.credited_at is None
+    db.refresh(acc)
+    assert acc.balance_kobo == 0
+    assert (
+        db.scalar(
+            select(func.count()).select_from(LedgerEntry).where(LedgerEntry.funding_id == f.id)
+        )
+        == 0
+    )

@@ -1,5 +1,6 @@
 """Pure tests: no database needed."""
 
+import httpx
 import pytest
 
 from bashey import paystack
@@ -16,6 +17,7 @@ from bashey.money import AmountError, format_naira, parse_naira
         ("0.01", 1),
         ("₦2,000", 200_000),
         ("10000000", 1_000_000_000),
+        ("100000000", 10_000_000_000),  # exactly the ₦100m limit
     ],
 )
 def test_parse_naira(raw, kobo):
@@ -24,11 +26,39 @@ def test_parse_naira(raw, kobo):
 
 
 @pytest.mark.parametrize(
-    "raw", ["", "0", "0.00", "-5", "1.234", "abc", "1e3", "10000000.01", "NaN"]
+    "raw", ["", "0", "0.00", "-5", "1.234", "abc", "1e3", "100000000.01", "1000000000", "NaN"]
 )
 def test_parse_naira_rejects(raw):
     with pytest.raises(AmountError):
         parse_naira(raw)
+
+
+def test_limit_message_names_the_limit():
+    with pytest.raises(AmountError, match="₦100,000,000 limit"):
+        parse_naira("100000000.01")
+
+
+def test_paystack_initialize_offers_card_only(monkeypatch):
+    sent = {}
+
+    def fake_post(url, *, headers, json, timeout):
+        sent.update(url=url, body=json)
+        return httpx.Response(
+            200, json={"status": True, "data": {"authorization_url": "https://checkout/x"}}
+        )
+
+    monkeypatch.setattr(paystack.httpx, "post", fake_post)
+    url = paystack.initialize(
+        "sk_test_x",
+        email="a@example.com",
+        amount_kobo=150_000,
+        reference="BSH-F-1",
+        callback_url="http://testserver/fund/callback",
+    )
+    assert url == "https://checkout/x"
+    assert sent["url"].endswith("/transaction/initialize")
+    assert sent["body"]["channels"] == ["card"]
+    assert sent["body"]["amount"] == 150_000 and sent["body"]["currency"] == "NGN"
 
 
 def test_format_naira():

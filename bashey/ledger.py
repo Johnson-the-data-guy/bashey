@@ -11,6 +11,7 @@ Rules:
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 import uuid
@@ -18,7 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -32,6 +33,7 @@ from .models import (
 )
 from .money import validate_kobo
 
+log = logging.getLogger("bashey.ledger")
 LAGOS = ZoneInfo("Africa/Lagos")
 ACCOUNT_NUMBER_RE = re.compile(r"^\d{10}$")
 IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -280,6 +282,13 @@ def credit_funding(db: Session, *, reference: str, amount_kobo: int, currency: s
             db.commit()
             return "duplicate"
         if funding.status != "pending":
+            if funding.status == "failed":
+                # Never credit a funding we already marked failed. If Paystack did take the
+                # money, this log line is what support reconciles from.
+                log.warning(
+                    "charge for failed funding ignored",
+                    extra={"reference": reference, "amount_kobo": amount_kobo},
+                )
             db.commit()
             return "ignored"
         if amount_kobo != funding.amount_kobo or currency != "NGN":
@@ -319,6 +328,58 @@ def credit_funding(db: Session, *, reference: str, amount_kobo: int, currency: s
     except Exception:
         db.rollback()
         raise
+
+
+# Paystack verify statuses after which the payment can no longer succeed.
+FAILED_PROVIDER_STATUSES = frozenset({"failed", "abandoned"})
+STALE_FUNDING_AFTER = timedelta(hours=1)
+
+
+def fail_funding(db: Session, *, reference: str) -> bool:
+    """Mark a pending funding failed. Never moves money. True if this call changed it.
+
+    The status check is in the UPDATE itself, so it can't race credit_funding: whichever
+    commits first wins and the other sees a non-pending row.
+    """
+    try:
+        result = db.execute(
+            update(Funding)
+            .where(Funding.reference == reference, Funding.status == "pending")
+            .values(status="failed")
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+        return result.rowcount == 1
+    except Exception:
+        db.rollback()
+        raise
+
+
+def fail_stale_fundings(
+    db: Session, *, older_than: timedelta = STALE_FUNDING_AFTER, now: datetime | None = None
+) -> list[str]:
+    """Mark fundings still pending after `older_than` as failed. Returns their references.
+
+    Run periodically by the worker (bashey/worker.py). Never moves money.
+    """
+    cutoff = (now or datetime.now(UTC)) - older_than
+    try:
+        refs = list(
+            db.scalars(
+                update(Funding)
+                .where(Funding.status == "pending", Funding.created_at < cutoff)
+                .values(status="failed")
+                .returning(Funding.reference)
+                .execution_options(synchronize_session=False)
+            )
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    if refs:
+        log.info("stale fundings marked failed", extra={"count": len(refs)})
+    return refs
 
 
 # --------------------------------------------------------------------------- read models

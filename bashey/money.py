@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 
-MAX_AMOUNT_KOBO = 10_000_000 * 100  # ₦10m per operation: plenty for a demo, far from BIGINT limits
+MAX_AMOUNT_KOBO = 100_000_000 * 100  # ₦100m per operation; far from BIGINT limits
 
 _AMOUNT_RE = re.compile(r"^\d{1,9}(\.\d{1,2})?$")
 
@@ -32,7 +32,7 @@ def validate_kobo(kobo: int) -> int:
     if kobo <= 0:
         raise AmountError("Amount must be more than ₦0")
     if kobo > MAX_AMOUNT_KOBO:
-        raise AmountError("Amount is above the ₦10,000,000 limit")
+        raise AmountError(f"Amount is above the ₦{MAX_AMOUNT_KOBO // 100:,} limit")
     return kobo
 
 

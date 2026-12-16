@@ -15,13 +15,21 @@
     <span class="grid h-20 w-20 place-items-center rounded-full bg-accent/10 text-accent"><i data-lucide="loader-circle" class="h-9 w-9 animate-spin motion-reduce:animate-none"></i></span>
     <h1 class="mt-5 text-2xl font-bold">Confirming payment…</h1>
     <p class="mt-2 text-sm muted">We credit your wallet as soon as Paystack confirms {{ funding.amount_kobo | naira }}. This page refreshes on its own.</p>
+  {% elif funding.status == 'failed' %}
+    <span class="grid h-20 w-20 place-items-center rounded-full bg-red-500/10 text-red-500"><i data-lucide="x" class="h-9 w-9"></i></span>
+    <h1 class="mt-5 text-2xl font-bold">Payment failed</h1>
+    <p class="mt-2 text-sm muted">Nothing was added to your wallet. If you were charged{% if support_href %}, <a href="{{ support_href }}" class="font-medium underline">contact support</a> with the reference below{% else %}, contact support with the reference below{% endif %}.</p>
   {% else %}
     <span class="grid h-20 w-20 place-items-center rounded-full bg-red-500/10 text-red-500"><i data-lucide="x" class="h-9 w-9"></i></span>
     <h1 class="mt-5 text-2xl font-bold">Payment not completed</h1>
     <p class="mt-2 text-sm muted">Nothing was added to your wallet. You can try again.</p>
   {% endif %}
   <div class="mt-6 w-full rounded-2xl bg-black/[0.03] px-4 py-3 text-left text-sm dark:bg-white/[0.04]">
-    <div class="flex justify-between gap-4"><span class="muted">Reference</span><span class="truncate font-medium">{{ funding.reference }}</span></div>
+    <div class="flex justify-between gap-4"><span class="muted">Status</span>
+      {%- if funding.status == 'success' %}<span class="font-medium text-emerald-600 dark:text-emerald-400">Successful</span>
+      {%- elif funding.status == 'failed' %}<span class="font-medium text-red-600 dark:text-red-400">Failed</span>
+      {%- else %}<span class="font-medium">Pending</span>{% endif %}</div>
+    <div class="mt-2 flex justify-between gap-4"><span class="muted">Reference</span><span class="truncate font-medium">{{ funding.reference }}</span></div>
   </div>
   <div class="mt-6 grid w-full gap-3">
     {% if funding.status == 'success' %}<a href="/receipts/{{ funding.reference }}" class="btn-ghost w-full"><i data-lucide="receipt" class="h-4 w-4"></i>View receipt</a>{% endif %}

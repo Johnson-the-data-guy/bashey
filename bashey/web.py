@@ -415,7 +415,9 @@ def fund_simulate(
 
 @router.get("/fund/callback")
 def fund_callback(ctx: Ctx = Depends(signed_in), reference: str = Query("", max_length=100)):
-    """Where Paystack sends the user back. Shows status only; it never credits."""
+    """Where Paystack sends the user back. It never credits (only the signed webhook does), but
+    it records a funding as failed once Paystack verify says the payment failed or was abandoned.
+    """
     funding = ctx.db.scalar(
         select(Funding).where(Funding.reference == reference, Funding.account_id == ctx.account.id)
     )
@@ -429,6 +431,13 @@ def fund_callback(ctx: Ctx = Depends(signed_in), reference: str = Query("", max_
         and ctx.settings.paystack_enabled
     ):
         provider_status = paystack.verify(ctx.settings.paystack_secret_key, funding.reference)
+        if provider_status in ledger.FAILED_PROVIDER_STATUSES:
+            if ledger.fail_funding(ctx.db, reference=funding.reference):
+                log.info(
+                    "funding marked failed",
+                    extra={"reference": funding.reference, "event": provider_status},
+                )
+            ctx.db.refresh(funding)
     return render(
         ctx, "fund_status.html", tab="home", funding=funding, provider_status=provider_status
     )
