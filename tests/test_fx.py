@@ -99,7 +99,7 @@ def test_stale_rates_block_quotes_after_48h():
 
 def test_fetch_parses_decimals_not_floats(monkeypatch):
     monkeypatch.setattr(
-        fx.httpx, "get", lambda url, timeout: httpx.Response(200, content=api_payload())
+        fx, "_http_get", lambda url, timeout: httpx.Response(200, content=api_payload())
     )
     got, updated = fx.fetch()
     assert got == {"USD": "0.000651234567891", "GBP": "0.0005123", "EUR": "0.000601"}
@@ -118,16 +118,22 @@ def test_fetch_parses_decimals_not_floats(monkeypatch):
     ],
 )
 def test_fetch_rejects_bad_responses(monkeypatch, response):
-    monkeypatch.setattr(fx.httpx, "get", lambda url, timeout: response)
+    monkeypatch.setattr(fx, "_http_get", lambda url, timeout: response)
     with pytest.raises(fx.FxError):
         fx.fetch()
+
+
+def test_rate_labels():
+    assert fx.rate_label("NGN", "USD", Decimal("0.0008")) == "$1 = ₦1,250.00"
+    assert fx.rate_label("USD", "NGN", Decimal("1250")) == "$1 = ₦1,250.00"
+    assert fx.rate_label("GBP", "EUR", Decimal("1.25")) == "£1 = €1.2500"
 
 
 def test_fetch_network_error(monkeypatch):
     def boom(url, timeout):
         raise httpx.ConnectTimeout("timed out")
 
-    monkeypatch.setattr(fx.httpx, "get", boom)
+    monkeypatch.setattr(fx, "_http_get", boom)
     with pytest.raises(fx.FxError):
         fx.fetch()
 
@@ -149,7 +155,7 @@ def _api(monkeypatch, response=None, error=None):
             raise error
         return response or httpx.Response(200, content=api_payload())
 
-    monkeypatch.setattr(fx.httpx, "get", get)
+    monkeypatch.setattr(fx, "_http_get", get)
     return calls
 
 

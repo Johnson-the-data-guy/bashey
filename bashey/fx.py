@@ -23,7 +23,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from .models import FOREIGN_CURRENCIES, FxRate
-from .money import MINOR_PER_MAJOR
+from .money import CURRENCY_SYMBOLS, MINOR_PER_MAJOR
 
 log = logging.getLogger("bashey.fx")
 
@@ -34,6 +34,7 @@ REFRESH_AFTER = timedelta(hours=24)
 STALE_AFTER = timedelta(hours=48)
 RATE_PLACES = Decimal("0.000000000001")  # matches conversions.rate NUMERIC(28, 12)
 _REFRESH_LOCK = 0x42534846_58524154  # pg advisory lock key: one refresh at a time
+_http_get = httpx.get  # the one network call; the test suite replaces it so it never hits the API
 
 
 class FxError(Exception):
@@ -69,6 +70,18 @@ class Rates:
         return Decimal(1) / self.per_ngn[currency]
 
 
+def rate_label(from_currency: str, to_currency: str, rate: Decimal) -> str:
+    """Human rate, always '1 foreign unit = X': '$1 = ₦1,250.00', '£1 = €1.2500'.
+
+    Display only: amounts are always computed from the stored `rate`, never from this text.
+    """
+    sym = CURRENCY_SYMBOLS
+    if from_currency == "NGN":  # show ₦ per 1 unit of the target instead of a tiny number
+        return f"{sym[to_currency]}1 = ₦{Decimal(1) / rate:,.2f}"
+    places = 2 if to_currency == "NGN" else 4
+    return f"{sym[from_currency]}1 = {sym[to_currency]}{rate:,.{places}f}"
+
+
 def _from_row(row: FxRate) -> Rates:
     per_ngn = {"NGN": Decimal(1)}
     per_ngn.update({cur: Decimal(val) for cur, val in row.rates.items()})
@@ -95,7 +108,7 @@ def fetch() -> tuple[dict[str, str], datetime | None]:
     parsed with Decimal.
     """
     try:
-        resp = httpx.get(API_URL, timeout=TIMEOUT)
+        resp = _http_get(API_URL, timeout=TIMEOUT)
         body = json.loads(resp.content, parse_float=Decimal, parse_int=Decimal)
     except (httpx.HTTPError, ValueError) as exc:
         raise FxError("fetch_failed", "Rates service unreachable") from exc

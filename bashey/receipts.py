@@ -2,7 +2,8 @@
 
 One `Receipt` feeds the receipt page, the PDF and the alert emails, so they always agree.
 Access rule: a transfer receipt is visible to its sender and recipient; a deposit receipt to
-the account it credited. Anyone else gets None (the route turns that into a 404).
+the account it credited; a conversion receipt to the user who converted. Anyone else gets None
+(the route turns that into a 404).
 """
 
 from __future__ import annotations
@@ -14,9 +15,10 @@ from datetime import datetime
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from .fx import rate_label
 from .ledger import LAGOS
-from .models import Account, Funding, Transfer
-from .money import format_naira
+from .models import Account, Conversion, Funding, Transfer
+from .money import CURRENCY_NAMES, format_money, format_naira
 
 
 def mask_account(number: str | None) -> str:
@@ -37,7 +39,7 @@ def lagos_time(dt: datetime) -> str:
 
 @dataclass
 class Receipt:
-    kind: str  # "transfer" | "deposit"
+    kind: str  # "transfer" | "deposit" | "conversion"
     reference: str
     amount_kobo: int
     created_at: datetime
@@ -48,18 +50,25 @@ class Receipt:
     note: str
     status: str = "Completed"
     simulated: bool = False
+    currency: str = "NGN"  # of amount_kobo (minor units)
+    # Conversions only
+    received: str = ""  # formatted target amount, e.g. "$10.00"
+    rate: str = ""  # e.g. "$1 = ₦1,250.00"
+    rate_time: str = ""  # when that rate was fetched, Lagos time
 
     @property
     def title(self) -> str:
-        return "Transaction receipt" if self.kind == "transfer" else "Deposit receipt"
+        return {"transfer": "Transaction receipt", "conversion": "Conversion receipt"}.get(
+            self.kind, "Deposit receipt"
+        )
 
     @property
     def type_label(self) -> str:
-        return "Transfer" if self.kind == "transfer" else "Deposit"
+        return {"transfer": "Transfer", "conversion": "Conversion"}.get(self.kind, "Deposit")
 
     @property
     def amount(self) -> str:
-        return format_naira(self.amount_kobo)
+        return format_money(self.amount_kobo, self.currency)
 
     @property
     def when(self) -> str:
@@ -69,6 +78,19 @@ class Receipt:
         def party(name: str, acct: str) -> str:
             return f"{name} · {acct}" if acct else name
 
+        if self.kind == "conversion":
+            return [
+                ("Transaction type", self.type_label),
+                ("Reference", self.reference),
+                ("Date and time", self.when),
+                ("From", self.from_name),
+                ("To", self.to_name),
+                ("You converted", self.amount),
+                ("You received", self.received),
+                ("Rate", self.rate),
+                ("Rate updated", self.rate_time),
+                ("Fee", format_money(0, self.currency)),
+            ]
         return [
             ("Transaction type", self.type_label),
             ("Reference", self.reference),
@@ -113,6 +135,24 @@ def for_funding(db: Session, funding: Funding) -> Receipt:
     )
 
 
+def for_conversion(db: Session, conversion: Conversion) -> Receipt:
+    return Receipt(
+        kind="conversion",
+        reference=conversion.reference,
+        amount_kobo=conversion.from_amount,
+        currency=conversion.from_currency,
+        created_at=conversion.created_at,
+        from_name=f"{CURRENCY_NAMES[conversion.from_currency]} wallet ({conversion.from_currency})",
+        from_account="",
+        to_name=f"{CURRENCY_NAMES[conversion.to_currency]} wallet ({conversion.to_currency})",
+        to_account="",
+        note="",
+        received=format_money(conversion.to_amount, conversion.to_currency),
+        rate=rate_label(conversion.from_currency, conversion.to_currency, conversion.rate),
+        rate_time=lagos_time(conversion.rate_fetched_at),
+    )
+
+
 def load(db: Session, reference: str, account_id: uuid.UUID) -> Receipt | None:
     """The receipt for `reference`, only if `account_id` is a party to it."""
     if not reference or len(reference) > 100:
@@ -137,4 +177,10 @@ def load(db: Session, reference: str, account_id: uuid.UUID) -> Receipt | None:
     )
     if funding is not None:
         return for_funding(db, funding)
+    owner = select(Account.user_id).where(Account.id == account_id).scalar_subquery()
+    conversion = db.scalar(
+        select(Conversion).where(Conversion.reference == reference, Conversion.user_id == owner)
+    )
+    if conversion is not None:
+        return for_conversion(db, conversion)
     return None

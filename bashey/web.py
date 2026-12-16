@@ -23,14 +23,33 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from . import google_oauth, ledger, paystack, receipts, useragent
+from . import fx, google_oauth, ledger, paystack, receipts, useragent
 from . import sessions as sess
 from .config import Settings
 from .db import get_sessionmaker, session_scope
 from .jobs import Alert, dispatch_alerts
 from .ledger import LAGOS, TransferError
-from .models import Account, Funding, LoginEvent, Transfer, User, WebSession
-from .money import MAX_AMOUNT_KOBO, AmountError, format_naira, parse_naira
+from .models import (
+    CURRENCIES,
+    FOREIGN_CURRENCIES,
+    Account,
+    Conversion,
+    Funding,
+    LoginEvent,
+    Transfer,
+    User,
+    WebSession,
+)
+from .money import (
+    CURRENCY_NAMES,
+    CURRENCY_SYMBOLS,
+    MAX_AMOUNT_KOBO,
+    AmountError,
+    format_money,
+    format_naira,
+    parse_amount,
+    parse_naira,
+)
 from .pdf import render_receipt_pdf
 from .support import support_mailto
 
@@ -80,6 +99,7 @@ def day_label(dt: datetime) -> str:
 
 templates.env.filters.update(
     naira=format_naira,
+    money=format_money,
     when=fmt_time,
     when_full=fmt_full_time,
     initials=initials,
@@ -666,3 +686,226 @@ def send_success(reference: str, ctx: Ctx = Depends(signed_in)):
     )
     ctx.db.commit()
     return render(ctx, "send_success.html", tab="send", transfer=transfer, other=other, sent=sent)
+
+
+# --------------------------------------------------------------------------- fx
+
+
+def _fx_rates(ctx: Ctx, background: BackgroundTasks) -> fx.Rates | None:
+    """Newest stored rates. Fetched inline only when none exist yet (10 s timeout); when they are
+    over 24h old they're refreshed after the response, so pages never wait on the API."""
+    rates = fx.latest(ctx.db)
+    ctx.db.commit()
+    if rates is None:
+        rates = fx.refresh_if_due(ctx.db)
+    elif rates.age() >= fx.REFRESH_AFTER:
+        background.add_task(fx.refresh_in_background, ctx.settings.database_url)
+    return rates
+
+
+def _rates_card(rates: fx.Rates | None) -> dict | None:
+    """What the rates card shows: ₦ per 1 unit of each foreign currency, and when it updated."""
+    if rates is None:
+        return None
+    return {
+        "items": [
+            (cur, f"₦ per {CURRENCY_SYMBOLS[cur]}1", f"₦{rates.naira_per(cur):,.2f}")
+            for cur in FOREIGN_CURRENCIES
+        ],
+        "updated": f"{_local(rates.fetched_at):%d %b, %H:%M} Africa/Lagos",
+        "stale": rates.is_stale(),
+        "credit_url": fx.CREDIT_URL,
+    }
+
+
+def _balances(ctx: Ctx) -> dict[str, int]:
+    wallets = ledger.wallets_for_user(ctx.db, ctx.user.id)
+    ctx.db.commit()
+    return {cur: (wallets[cur].balance_kobo if cur in wallets else 0) for cur in CURRENCIES}
+
+
+def _minor_text(minor: int) -> str:
+    return f"{minor // 100}.{minor % 100:02d}" if minor > 0 else ""
+
+
+def _fx_form(
+    ctx: Ctx,
+    background: BackgroundTasks,
+    frm: str = "NGN",
+    to: str = "USD",
+    amount: str = "",
+    error: str | None = None,
+    status_code: int = 200,
+):
+    frm = frm if frm in CURRENCIES else "NGN"
+    to = to if to in CURRENCIES and to != frm else ("USD" if frm != "USD" else "NGN")
+    rates = _fx_rates(ctx, background)
+    blocked = None
+    if rates is None:
+        blocked = "Exchange rates aren't available right now, so conversions are paused."
+    elif rates.is_stale():
+        blocked = (
+            "Exchange rates are more than 48 hours old, so conversions are paused until they "
+            "update."
+        )
+    return render(
+        ctx,
+        "fx.html",
+        tab="home",
+        rates=_rates_card(rates),
+        blocked=blocked,
+        balances=_balances(ctx),
+        currencies=CURRENCIES,
+        names=CURRENCY_NAMES,
+        symbols=CURRENCY_SYMBOLS,
+        frm=frm,
+        to=to,
+        amount=amount,
+        error=error,
+        status_code=status_code,
+    )
+
+
+def _render_fx_confirm(
+    ctx: Ctx, q: fx.Quote, idempotency_key: str, notice: str | None = None, status_code=200
+):
+    return render(
+        ctx,
+        "fx_confirm.html",
+        tab="home",
+        quote=q,
+        rate=fx.rate_label(q.from_currency, q.to_currency, q.rate),
+        rate_time=receipts.lagos_time(q.rate_fetched_at),
+        amount_text=_minor_text(q.from_amount),
+        idempotency_key=idempotency_key,
+        notice=notice,
+        status_code=status_code,
+    )
+
+
+@router.get("/fx")
+def fx_page(
+    background: BackgroundTasks,
+    ctx: Ctx = Depends(signed_in),
+    frm: str = Query("NGN", alias="from", max_length=3),
+    to: str = Query("USD", max_length=3),
+    amount: str = Query("", max_length=20),
+):
+    return _fx_form(ctx, background, frm, to, amount)
+
+
+@router.get("/fx/quote")
+def fx_quote(
+    ctx: Ctx = Depends(signed_in),
+    frm: str = Query("", alias="from", max_length=3),
+    to: str = Query("", max_length=3),
+    amount: str = Query("", max_length=20),
+):
+    """Live preview for the /fx form, from the stored rate (the same maths the ledger uses)."""
+    rates = fx.latest(ctx.db)
+    balances = _balances(ctx)
+    try:
+        if frm not in CURRENCIES or to not in CURRENCIES:
+            raise fx.FxError("bad_currency", "Choose NGN, USD, GBP or EUR")
+        q = fx.quote(rates, frm, to, parse_amount(amount, frm))
+    except (AmountError, fx.FxError) as exc:
+        return JSONResponse({"ok": False, "error": getattr(exc, "message", str(exc))})
+    return JSONResponse(
+        {
+            "ok": True,
+            "receive": format_money(q.to_amount, to),
+            "rate": fx.rate_label(frm, to, q.rate),
+            "warning": (
+                "Insufficient balance for this conversion"
+                if q.from_amount > balances[frm]
+                else None
+            ),
+        }
+    )
+
+
+@router.post("/fx/review")
+def fx_review(
+    background: BackgroundTasks,
+    ctx: Ctx = Depends(signed_in),
+    csrf_token: str = Form(""),
+    frm: str = Form("", alias="from"),
+    to: str = Form(""),
+    amount: str = Form(""),
+):
+    check_csrf(ctx, csrf_token)
+    try:
+        if frm not in CURRENCIES or to not in CURRENCIES:
+            raise fx.FxError("bad_currency", "Choose NGN, USD, GBP or EUR")
+        minor = parse_amount(amount, frm)
+        q = fx.quote(fx.latest(ctx.db), frm, to, minor)
+        if minor > _balances(ctx)[frm]:
+            raise fx.FxError("insufficient_funds", "Insufficient balance for this conversion")
+    except (AmountError, fx.FxError) as exc:
+        ctx.db.commit()
+        msg = getattr(exc, "message", str(exc))
+        return _fx_form(ctx, background, frm, to, amount, error=msg, status_code=422)
+    ctx.db.commit()
+    return _render_fx_confirm(ctx, q, uuid.uuid4().hex)
+
+
+@router.post("/fx/confirm")
+def fx_confirm(
+    background: BackgroundTasks,
+    ctx: Ctx = Depends(signed_in),
+    csrf_token: str = Form(""),
+    frm: str = Form("", alias="from"),
+    to: str = Form(""),
+    amount_minor: str = Form(""),
+    fx_rate_id: str = Form(""),
+    idempotency_key: str = Form(""),
+):
+    check_csrf(ctx, csrf_token)
+    try:
+        minor, rate_id = int(amount_minor), int(fx_rate_id)
+    except ValueError:
+        minor, rate_id = 0, 0
+    try:
+        result = ledger.convert(
+            ctx.db,
+            user_id=ctx.user.id,
+            from_currency=frm,
+            to_currency=to,
+            amount_minor=minor,
+            fx_rate_id=rate_id,
+            idempotency_key=idempotency_key,
+        )
+    except fx.FxError as exc:
+        if exc.code == "rate_changed":  # show the new amount; nothing moved, the key is unused
+            try:
+                q = fx.quote(fx.latest(ctx.db), frm, to, minor)
+                ctx.db.commit()
+                return _render_fx_confirm(ctx, q, idempotency_key, exc.message, 409)
+            except fx.FxError as again:
+                exc = again
+        ctx.db.commit()
+        return _fx_form(
+            ctx, background, frm, to, _minor_text(minor), error=exc.message, status_code=422
+        )
+    if result.created:
+        log.info("conversion completed", extra={"reference": result.conversion.reference})
+    return RedirectResponse(f"/fx/success/{result.conversion.reference}", status_code=303)
+
+
+@router.get("/fx/success/{reference}")
+def fx_success(reference: str, ctx: Ctx = Depends(signed_in)):
+    conversion = ctx.db.scalar(
+        select(Conversion).where(
+            Conversion.reference == reference, Conversion.user_id == ctx.user.id
+        )
+    )
+    ctx.db.commit()
+    if conversion is None:
+        raise HTTPException(404, "We couldn't find that conversion.")
+    return render(
+        ctx,
+        "fx_success.html",
+        tab="home",
+        c=conversion,
+        rate=fx.rate_label(conversion.from_currency, conversion.to_currency, conversion.rate),
+    )
