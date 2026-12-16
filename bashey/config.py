@@ -55,6 +55,8 @@ class Settings:
     trusted_proxies: str
     brevo_api_key: str | None
     support_email: str | None = None
+    session_idle_minutes: int = 10  # signed out after this long with no activity
+    session_max_hours: int = 12  # and this long after signing in, whatever the activity
 
     @property
     def is_dev(self) -> bool:
@@ -108,6 +110,24 @@ def check_brevo_env(process: str) -> None:
             _fail(process, "MAIL_FROM must contain an email address")
 
 
+def _whole_number(process: str, name: str, default: int, low: int, high: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    if not raw.isdigit() or not low <= int(raw) <= high:
+        _fail(process, f"{name} must be a whole number from {low} to {high}")
+    return int(raw)
+
+
+def session_limits(process: str) -> tuple[int, int]:
+    """(SESSION_IDLE_MINUTES, SESSION_MAX_HOURS), both optional. Defaults 10 minutes, 12 hours."""
+    idle = _whole_number(process, "SESSION_IDLE_MINUTES", 10, 2, 1440)
+    max_hours = _whole_number(process, "SESSION_MAX_HOURS", 12, 1, 720)
+    if idle >= max_hours * 60:
+        _fail(process, "SESSION_IDLE_MINUTES must be shorter than SESSION_MAX_HOURS")
+    return idle, max_hours
+
+
 def load_settings() -> Settings:
     require_env(REQUIRED, "web")
     check_brevo_env("web")
@@ -128,6 +148,7 @@ def load_settings() -> Settings:
         _fail("web", "PIN_PEPPER must be at least 32 characters")
     if env["PIN_PEPPER"] == env["SECRET_KEY"]:
         _fail("web", "PIN_PEPPER must be different from SECRET_KEY")
+    idle_minutes, max_hours = session_limits("web")
     return Settings(
         database_url=normalise_db_url(env["DATABASE_URL"].strip()),
         secret_key=env["SECRET_KEY"],
@@ -145,4 +166,6 @@ def load_settings() -> Settings:
         trusted_proxies=env.get("TRUSTED_PROXIES", "127.0.0.1").strip() or "127.0.0.1",
         brevo_api_key=env.get("BREVO_API_KEY", "").strip() or None,
         support_email=check_support_env("web"),
+        session_idle_minutes=idle_minutes,
+        session_max_hours=max_hours,
     )

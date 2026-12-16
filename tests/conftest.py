@@ -29,7 +29,14 @@ os.environ.update(
         "ENV": "test",
     }
 )
-for var in ("REDIS_URL", "BREVO_API_KEY", "MAIL_FROM", "SUPPORT_EMAIL"):
+for var in (
+    "REDIS_URL",
+    "BREVO_API_KEY",
+    "MAIL_FROM",
+    "SUPPORT_EMAIL",
+    "SESSION_IDLE_MINUTES",
+    "SESSION_MAX_HOURS",
+):
     os.environ.pop(var, None)
 
 from fastapi.testclient import TestClient  # noqa: E402

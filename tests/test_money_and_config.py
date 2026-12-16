@@ -121,6 +121,39 @@ def test_web_refuses_to_start_without_pin_pepper(monkeypatch):
         importlib.import_module("bashey.main")
 
 
+def test_session_limits_default_to_10_minutes_and_12_hours():
+    s = load_settings()
+    assert (s.session_idle_minutes, s.session_max_hours) == (10, 12)
+
+
+def test_session_limits_from_env(monkeypatch, capsys):
+    monkeypatch.setenv("SESSION_IDLE_MINUTES", "15")
+    monkeypatch.setenv("SESSION_MAX_HOURS", "8")
+    s = load_settings()
+    assert (s.session_idle_minutes, s.session_max_hours) == (15, 8)
+    monkeypatch.setenv("SESSION_IDLE_MINUTES", " ")  # blank means the default
+    assert load_settings().session_idle_minutes == 10
+    for name, bad in (
+        ("SESSION_IDLE_MINUTES", "ten"),
+        ("SESSION_IDLE_MINUTES", "1"),
+        ("SESSION_IDLE_MINUTES", "-5"),
+        ("SESSION_IDLE_MINUTES", "2.5"),
+        ("SESSION_MAX_HOURS", "0"),
+        ("SESSION_MAX_HOURS", "100000"),
+    ):
+        monkeypatch.setenv("SESSION_IDLE_MINUTES", "10")
+        monkeypatch.setenv("SESSION_MAX_HOURS", "12")
+        monkeypatch.setenv(name, bad)
+        with pytest.raises(ConfigError):
+            load_settings()
+        assert f"{name} must be a whole number" in capsys.readouterr().err
+    monkeypatch.setenv("SESSION_IDLE_MINUTES", "120")
+    monkeypatch.setenv("SESSION_MAX_HOURS", "2")
+    with pytest.raises(ConfigError):
+        load_settings()
+    assert "must be shorter than SESSION_MAX_HOURS" in capsys.readouterr().err
+
+
 def test_brevo_key_needs_mail_from(monkeypatch):
     monkeypatch.setenv("BREVO_API_KEY", "xkeysib-test")
     monkeypatch.delenv("MAIL_FROM", raising=False)

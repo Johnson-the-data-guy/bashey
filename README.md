@@ -160,7 +160,7 @@ address and the subject.
 ### Processes
 | Process | Runs on | Start command | Listens on | Env vars |
 |---|---|---|---|---|
-| web | api1, api2 | `gunicorn -k uvicorn.workers.UvicornWorker -b 0.0.0.0:$PORT bashey.main:app` | 8000 | DATABASE_URL, SECRET_KEY and PIN_PEPPER (each the same on all servers), PORT, RELEASE, BASE_URL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET; optional REDIS_URL, PAYSTACK_*, BREVO_API_KEY, MAIL_FROM, SUPPORT_EMAIL |
+| web | api1, api2 | `gunicorn -k uvicorn.workers.UvicornWorker -b 0.0.0.0:$PORT bashey.main:app` | 8000 | DATABASE_URL, SECRET_KEY and PIN_PEPPER (each the same on all servers), PORT, RELEASE, BASE_URL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET; optional REDIS_URL, PAYSTACK_*, BREVO_API_KEY, MAIL_FROM, SUPPORT_EMAIL, SESSION_IDLE_MINUTES (default 10), SESSION_MAX_HOURS (default 12) |
 | worker | api1, api2 | `python -m bashey.worker` | ✎ nothing | DATABASE_URL, REDIS_URL, BASE_URL; BREVO_API_KEY, MAIL_FROM, SUPPORT_EMAIL |
 | Postgres | db1 | systemd | ✎ 5432 | — |
 | Redis | db1 | systemd | ✎ 6379 | — |
