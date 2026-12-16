@@ -8,6 +8,18 @@
     catch (e) { return null; }
   }
 
+  // JSON from a background lookup. A 401 means the session ended (idle or 12-hour limit):
+  // follow the server to the landing page, which says why.
+  function readJson(r) {
+    if (r.status === 401) {
+      return r.json().then(function (d) {
+        window.location.assign((d && d.redirect) || "/");
+        throw new Error("signed out");
+      });
+    }
+    return r.json();
+  }
+
   if (window.lucide) window.lucide.createIcons();
 
   // Theme toggle (dark is default; the choice is remembered)
@@ -86,7 +98,7 @@
       out.textContent = "Looking up…";
       var mine = ++seq;
       fetch("/send/lookup?account=" + v, { headers: { Accept: "application/json" }, credentials: "same-origin" })
-        .then(function (r) { return r.json(); })
+        .then(readJson)
         .then(function (d) {
           if (mine !== seq) return;
           if (d.found) { out.className = "mt-3 min-h-[24px] text-sm font-medium text-emerald-600 dark:text-emerald-400"; out.textContent = "✓ " + d.name; }
@@ -123,7 +135,7 @@
         var mine = ++fxSeq;
         var qs = "from=" + encodeURIComponent(fxFrom.value) + "&to=" + encodeURIComponent(fxTo.value) + "&amount=" + encodeURIComponent(v);
         fetch("/fx/quote?" + qs, { headers: { Accept: "application/json" }, credentials: "same-origin" })
-          .then(function (r) { return r.json(); })
+          .then(readJson)
           .then(function (d) {
             if (mine !== fxSeq) return;
             if (!d.ok) { fxShow(d.error || "Can't convert that amount", "bad"); return; }

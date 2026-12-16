@@ -294,3 +294,7 @@ def test_session_migration_keeps_existing_sessions_valid(Session, db, settings):
         client.cookies.set(sess.COOKIE_NAME, token)
         home = client.get("/home")
         assert home.status_code == 200 and "Ada" in home.text
+    with Session() as s:
+        # Its first request started its idle clock; the 12-hour limit counts from created_at.
+        seen = s.scalar(text("SELECT last_seen_at FROM sessions"))
+        assert seen is not None and (datetime.now(UTC) - seen).total_seconds() < 60

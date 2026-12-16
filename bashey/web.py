@@ -114,7 +114,11 @@ templates.env.filters.update(
 
 
 class LoginRequired(Exception):
-    pass
+    """Not signed in. `ended` says why a session just ended (sessions.ENDED_*), if one did."""
+
+    def __init__(self, ended: str | None = None):
+        super().__init__(ended)
+        self.ended = ended
 
 
 @dataclass
@@ -125,6 +129,7 @@ class Ctx:
     session: WebSession | None
     user: User | None
     account: Account | None
+    ended: str | None = None  # a session just ended: sessions.ENDED_IDLE / ENDED_LIMIT
 
 
 def get_db(request: Request):
@@ -133,18 +138,20 @@ def get_db(request: Request):
 
 def current(request: Request, db: Session = Depends(get_db)) -> Ctx:
     settings: Settings = request.app.state.settings
-    row = sess.load(db, settings, request.cookies.get(sess.COOKIE_NAME))
+    row, ended = sess.load(db, settings, request.cookies.get(sess.COOKIE_NAME))
+    if row is not None:
+        sess.touch(db, row, passive=sess.is_passive(request))
     user = account = None
     if row is not None and row.user_id is not None:
         user = db.get(User, row.user_id)
         account = ledger.account_for_user(db, row.user_id) if user else None
     db.commit()  # end the read transaction; services open their own
-    return Ctx(request, settings, db, row, user, account)
+    return Ctx(request, settings, db, row, user, account, ended)
 
 
 def signed_in(ctx: Ctx = Depends(current)) -> Ctx:
     if ctx.user is None or ctx.account is None:
-        raise LoginRequired()
+        raise LoginRequired(ctx.ended)
     return ctx
 
 
@@ -205,14 +212,37 @@ def render_error(request: Request, status_code: int, message: str) -> Response:
 
 
 @router.get("/")
-def landing(ctx: Ctx = Depends(current), error: str | None = None):
+def landing(
+    ctx: Ctx = Depends(current),
+    error: str | None = None,
+    signed_out: str | None = Query(None, max_length=10),
+):
     if ctx.user is not None:
         return RedirectResponse("/home", status_code=303)
     messages = {
         "login": "Google sign-in didn't complete. Please try again.",
         "state": "That sign-in link expired. Please try again.",
     }
-    return render(ctx, "landing.html", error=messages.get(error or ""))
+    response = render(
+        ctx,
+        "landing.html",
+        error=messages.get(error or ""),
+        notice=signed_out_message(ctx.settings, signed_out or ctx.ended),
+    )
+    if ctx.ended:
+        sess.clear_cookie(response, ctx.settings)
+    return response
+
+
+def signed_out_message(settings: Settings, ended: str | None) -> str | None:
+    if ended == sess.ENDED_IDLE:
+        n = settings.session_idle_minutes
+        return f"You were signed out after {n} minutes of inactivity"
+    if ended == sess.ENDED_LIMIT:
+        h = settings.session_max_hours
+        hours = f"{h} hour{'' if h == 1 else 's'}"
+        return f"For your security, you're signed out {hours} after signing in. Sign in again."
+    return None
 
 
 # Where a flow may send the user back to (after setting a PIN or signing in again): local
@@ -236,7 +266,7 @@ def safe_next(raw: str | None) -> str | None:
 def google_login(ctx: Ctx = Depends(current), next: str | None = Query(None, max_length=300)):  # noqa: A002
     url, state, verifier = google_oauth.start(ctx.settings)
     if secrets.randbelow(20) == 0:
-        sess.purge_expired(ctx.db)  # cheap housekeeping, ~5% of logins
+        sess.purge_expired(ctx.db, ctx.settings)  # cheap housekeeping, ~5% of logins
     data = {"oauth_state": state, "pkce": verifier}
     if safe_next(next):
         data["next"] = safe_next(next)
