@@ -20,18 +20,22 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
+from . import fx
 from .models import (
+    FX_HOUSE_ACCOUNTS,
     SYSTEM_SETTLEMENT_ACCOUNT,
     Account,
+    Conversion,
     Funding,
     LedgerEntry,
     Transfer,
     User,
 )
-from .money import validate_kobo
+from .money import AmountError, validate_kobo, validate_minor
 
 log = logging.getLogger("bashey.ledger")
 LAGOS = ZoneInfo("Africa/Lagos")
@@ -57,7 +61,7 @@ class TransferResult:
 
 
 def new_reference(kind: str) -> str:
-    """BSH-T-20261211-3F9A1C7D2B0E (kind T=transfer, F=funding)."""
+    """BSH-T-20261211-3F9A1C7D2B0E (kind T=transfer, F=funding, X=conversion)."""
     day = datetime.now(LAGOS).strftime("%Y%m%d")
     return f"BSH-{kind}-{day}-{secrets.token_hex(6).upper()}"
 
@@ -247,6 +251,196 @@ def make_transfer(
         if existing is None:
             raise
         return TransferResult(existing, created=False)
+    except Exception:
+        db.rollback()
+        raise
+
+
+# --------------------------------------------------------------------------- conversions
+
+
+@dataclass
+class ConversionResult:
+    conversion: Conversion
+    created: bool  # False when an earlier request with the same idempotency key already ran
+
+
+def _find_conversion(db: Session, user_id: uuid.UUID, key: str) -> Conversion | None:
+    return db.scalar(
+        select(Conversion).where(Conversion.user_id == user_id, Conversion.idempotency_key == key)
+    )
+
+
+def wallets_for_user(db: Session, user_id: uuid.UUID) -> dict[str, Account]:
+    """Every wallet the user holds, by currency (NGN always; others once converted into)."""
+    rows = db.scalars(select(Account).where(Account.user_id == user_id)).all()
+    return {a.currency: a for a in rows}
+
+
+def _wallet_id(db: Session, user_id: uuid.UUID, currency: str, display_name: str) -> uuid.UUID:
+    """The user's wallet in `currency`, created on first use. Safe under concurrency: a racing
+    insert is a no-op (ON CONFLICT on (user_id, currency)) and both read the same row."""
+    found = db.scalar(
+        select(Account.id).where(Account.user_id == user_id, Account.currency == currency)
+    )
+    if found is not None:
+        return found
+    for _ in range(10):  # internal number only: foreign wallets are never found by number
+        number = new_account_number()
+        if db.scalar(select(Account.id).where(Account.account_number == number)) is None:
+            break
+    else:  # pragma: no cover - 1 in 10^9 odds, ten times over
+        raise RuntimeError("could not allocate an account number")
+    db.execute(
+        pg_insert(Account)
+        .values(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            account_number=number,
+            display_name=display_name,
+            currency=currency,
+        )
+        .on_conflict_do_nothing(constraint="uq_accounts_user_currency")
+    )
+    return db.scalar(
+        select(Account.id).where(Account.user_id == user_id, Account.currency == currency)
+    )
+
+
+def _fx_houses(db: Session, *currencies: str) -> dict[str, uuid.UUID]:
+    numbers = {FX_HOUSE_ACCOUNTS[c]: c for c in currencies}
+    rows = db.execute(
+        select(Account.id, Account.account_number).where(
+            Account.account_number.in_(numbers), Account.is_system.is_(True)
+        )
+    ).all()
+    found = {numbers[r.account_number]: r.id for r in rows}
+    if len(found) != len(numbers):
+        raise RuntimeError("FX house accounts missing: run `alembic upgrade head`")
+    return found
+
+
+def convert(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    from_currency: str,
+    to_currency: str,
+    amount_minor: int,
+    fx_rate_id: int,
+    idempotency_key: str,
+    now: datetime | None = None,
+) -> ConversionResult:
+    """Convert between two of the user's wallets in one transaction, at the pinned rate.
+
+    Four ledger rows, through the FX house accounts, so each currency balances on its own:
+    user source wallet debit / FX house (source currency) credit, FX house (target currency)
+    debit / user target wallet credit. The target wallet is created on first use.
+
+    `fx_rate_id` is the rate the user was shown. It must still be the newest stored rate and
+    not stale, or FxError("rate_changed" / "rate_stale") is raised and nothing moves.
+    Raises fx.FxError for every rejection. Idempotent per (user, idempotency_key).
+    """
+    if not IDEMPOTENCY_KEY_RE.match(idempotency_key or ""):
+        raise fx.FxError("bad_key", "This form has expired. Please start the conversion again.")
+    if from_currency == to_currency:
+        raise fx.FxError("same_currency", "Choose two different currencies")
+    try:
+        amount_minor = validate_minor(amount_minor, from_currency)
+    except AmountError as exc:
+        raise fx.FxError("bad_amount", str(exc)) from exc
+
+    try:
+        existing = _find_conversion(db, user_id, idempotency_key)
+        if existing is not None:
+            db.commit()
+            return ConversionResult(existing, created=False)
+
+        rates = fx.by_id(db, fx_rate_id)
+        newest = fx.latest(db)
+        if rates is not None and newest is not None and newest.id != rates.id:
+            raise fx.FxError(
+                "rate_changed", "The exchange rate has just updated. Check the new amount."
+            )
+        quote = fx.quote(rates, from_currency, to_currency, amount_minor, now=now)
+
+        ngn = account_for_user(db, user_id)
+        if ngn is None:
+            raise fx.FxError("no_account", "We couldn't find your account")
+        source_id = db.scalar(
+            select(Account.id).where(Account.user_id == user_id, Account.currency == from_currency)
+        )
+        if source_id is None:
+            raise fx.FxError("insufficient_funds", "Insufficient balance for this conversion")
+        target_id = _wallet_id(db, user_id, to_currency, ngn.display_name)
+        houses = _fx_houses(db, from_currency, to_currency)
+
+        locked = _lock_accounts(
+            db, [source_id, target_id, houses[from_currency], houses[to_currency]]
+        )
+        source, target = locked[source_id], locked[target_id]
+        house_from, house_to = locked[houses[from_currency]], locked[houses[to_currency]]
+
+        # Re-check under the lock: a concurrent request with the same key may have committed.
+        existing = _find_conversion(db, user_id, idempotency_key)
+        if existing is not None:
+            db.commit()
+            return ConversionResult(existing, created=False)
+
+        if source.balance_kobo < quote.from_amount:
+            raise fx.FxError("insufficient_funds", "Insufficient balance for this conversion")
+
+        conversion = Conversion(
+            reference=new_reference("X"),
+            user_id=user_id,
+            from_account_id=source.id,
+            to_account_id=target.id,
+            from_currency=from_currency,
+            to_currency=to_currency,
+            from_amount=quote.from_amount,
+            to_amount=quote.to_amount,
+            rate=quote.rate,
+            fx_rate_id=quote.rates_id,
+            rate_fetched_at=quote.rate_fetched_at,
+            idempotency_key=idempotency_key,
+        )
+        db.add(conversion)
+        db.flush()
+        source.balance_kobo -= quote.from_amount
+        house_from.balance_kobo += quote.from_amount
+        house_to.balance_kobo -= quote.to_amount
+        target.balance_kobo += quote.to_amount
+        note = f"{from_currency} to {to_currency}"
+
+        def leg(account, direction, amount, counterparty, currency):
+            return LedgerEntry(
+                account_id=account.id,
+                direction=direction,
+                amount_kobo=amount,
+                counterparty_account_id=counterparty.id,
+                conversion_id=conversion.id,
+                currency=currency,
+                note=note,
+            )
+
+        db.add_all(
+            [
+                leg(source, "debit", quote.from_amount, house_from, from_currency),
+                leg(house_from, "credit", quote.from_amount, source, from_currency),
+                leg(house_to, "debit", quote.to_amount, target, to_currency),
+                leg(target, "credit", quote.to_amount, house_to, to_currency),
+            ]
+        )
+        db.commit()
+        return ConversionResult(conversion, created=True)
+    except IntegrityError:
+        # Unique (user, key) fired: a twin request beat us to it. Return its result.
+        db.rollback()
+        existing = _find_conversion(db, user_id, idempotency_key)
+        db.commit()
+        if existing is None:
+            raise
+        return ConversionResult(existing, created=False)
     except Exception:
         db.rollback()
         raise
