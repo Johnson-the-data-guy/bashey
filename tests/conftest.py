@@ -22,6 +22,7 @@ os.environ.update(
         "BASE_URL": "http://testserver",
         "GOOGLE_CLIENT_ID": "test-client.apps.googleusercontent.com",
         "GOOGLE_CLIENT_SECRET": "test-google-secret",
+        "PIN_PEPPER": "test-pin-pepper-test-pin-pepper-0123456789",
         "PAYSTACK_SECRET_KEY": "sk_test_dummy",
         "PAYSTACK_PUBLIC_KEY": "pk_test_dummy",
         "LOG_LEVEL": "WARNING",
