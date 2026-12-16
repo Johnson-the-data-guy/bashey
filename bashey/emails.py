@@ -1,4 +1,4 @@
-"""Email alerts via the Brevo transactional API: sign-in, transfer and deposit.
+"""Email alerts via the Brevo transactional API: sign-in, transfer, deposit and PIN change.
 
 One RQ job per (kind, event, recipient): send_alert("transfer", transfer_id, user_id).
 
@@ -15,7 +15,7 @@ Guarantees:
   marked 'unknown' and NOT retried: a missed alert is better than a duplicate.
 - Without BREVO_API_KEY the email is not sent: we log kind, masked address, subject and size.
   Email bodies are never logged.
-- Emails never contain full account numbers, balances, sign-in links or secrets.
+- Emails never contain full account numbers, balances, sign-in links, PINs or secrets.
 - MAIL_FROM (e.g. alerts@...) sends every alert; Reply-To is SUPPORT_EMAIL, so a reply to an
   alert reaches support. The sign-in alert's "contact support" links to the same mailto as the
   app's Help & support menu.
@@ -43,7 +43,16 @@ from sqlalchemy.orm import Session
 from . import receipts
 from .config import normalise_db_url
 from .db import get_sessionmaker
-from .models import ALERT_KINDS, Account, EmailAlert, Funding, LoginEvent, Transfer, User
+from .models import (
+    ALERT_KINDS,
+    Account,
+    EmailAlert,
+    Funding,
+    LoginEvent,
+    PinEvent,
+    Transfer,
+    User,
+)
 from .money import format_naira
 from .pdf import render_receipt_pdf
 from .support import support_address, support_mailto, support_subject
@@ -129,6 +138,26 @@ def compose(
             details=[("Time", receipts.lagos_time(ev.created_at)), ("Device", ev.device)],
             button_label="View activity",
             button_path="/activity",
+            **_support_line(support_email, account),
+        )
+
+    if kind == "pin":
+        pe = db.get(PinEvent, event_id)
+        if pe is None or pe.user_id != user.id:
+            return None
+        verb = "set" if pe.kind == "set" else "changed"
+        how = {
+            "set": "New PIN set",
+            "changed": "Changed with your current PIN",
+            "reset": "Reset after Google sign-in",
+        }[pe.kind]
+        return Email(
+            subject=f"Your Bashey transaction PIN was {verb}",
+            title=f"Transaction PIN {verb}",
+            subtitle=f"Your Bashey transaction PIN was {verb}.",
+            details=[("Time", receipts.lagos_time(pe.created_at)), ("What happened", how)],
+            button_label="View security settings",
+            button_path="/pin/change",
             **_support_line(support_email, account),
         )
 

@@ -1095,6 +1095,7 @@ def pin_set_page(ctx: Ctx = Depends(signed_in), next: str | None = Query(None, m
 
 @router.post("/pin/set")
 def pin_set(
+    background: BackgroundTasks,
     ctx: Ctx = Depends(signed_in),
     csrf_token: str = Form(""),
     new_pin: str = Form(""),
@@ -1108,7 +1109,10 @@ def pin_set(
         new = pins.validate_new_pin(new_pin, confirm_pin)
     except pins.PinError as exc:
         return _pin_page(ctx, "pin_set.html", 422, next=safe_next(next) or "", error=exc.message)
-    pins.set_pin(ctx.db, user_id=ctx.user.id, pin=new, pepper=ctx.settings.pin_pepper, kind="set")
+    event = pins.set_pin(
+        ctx.db, user_id=ctx.user.id, pin=new, pepper=ctx.settings.pin_pepper, kind="set"
+    )
+    queue_alerts(ctx.settings, background, [("pin", event.id, ctx.user.id)])
     log.info("transaction pin set")
     return _pin_done(ctx, "set", safe_next(next))
 
@@ -1122,6 +1126,7 @@ def pin_change_page(ctx: Ctx = Depends(signed_in)):
 
 @router.post("/pin/change")
 def pin_change(
+    background: BackgroundTasks,
     ctx: Ctx = Depends(signed_in),
     csrf_token: str = Form(""),
     current_pin: str = Form(""),
@@ -1141,9 +1146,10 @@ def pin_change(
     if not check.ok:
         ctx.db.refresh(ctx.user)
         return _pin_page(ctx, "pin_change.html", 422, error=check.message)
-    pins.set_pin(
+    event = pins.set_pin(
         ctx.db, user_id=ctx.user.id, pin=new, pepper=ctx.settings.pin_pepper, kind="changed"
     )
+    queue_alerts(ctx.settings, background, [("pin", event.id, ctx.user.id)])
     log.info("transaction pin changed")
     return _pin_done(ctx, "changed", None)
 
@@ -1157,6 +1163,7 @@ def pin_forgot_page(ctx: Ctx = Depends(signed_in)):
 
 @router.post("/pin/forgot")
 def pin_forgot(
+    background: BackgroundTasks,
     ctx: Ctx = Depends(signed_in),
     csrf_token: str = Form(""),
     new_pin: str = Form(""),
@@ -1177,7 +1184,10 @@ def pin_forgot(
         new = pins.validate_new_pin(new_pin, confirm_pin)
     except pins.PinError as exc:
         return _pin_page(ctx, "pin_forgot.html", 422, recent=True, error=exc.message)
-    pins.set_pin(ctx.db, user_id=ctx.user.id, pin=new, pepper=ctx.settings.pin_pepper, kind="reset")
+    event = pins.set_pin(
+        ctx.db, user_id=ctx.user.id, pin=new, pepper=ctx.settings.pin_pepper, kind="reset"
+    )
+    queue_alerts(ctx.settings, background, [("pin", event.id, ctx.user.id)])
     log.info("transaction pin reset")
     return _pin_done(ctx, "reset", None)
 
