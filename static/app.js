@@ -113,6 +113,8 @@
     };
     var fxUpdate = function () {
       if (symbols[fxFrom.value]) fxSymbol.textContent = symbols[fxFrom.value];
+      var picked = fxFrom.options[fxFrom.selectedIndex], avail = document.getElementById("fx-available");
+      if (picked && avail) avail.textContent = picked.getAttribute("data-available") || "";
       clearTimeout(fxTimer);
       var v = fxAmount.value.trim();
       if (!v) { fxSeq++; fxShow("", "muted"); return; }

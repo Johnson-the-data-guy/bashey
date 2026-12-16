@@ -41,7 +41,6 @@ from .models import (
     WebSession,
 )
 from .money import (
-    CURRENCY_NAMES,
     CURRENCY_SYMBOLS,
     MAX_AMOUNT_KOBO,
     AmountError,
@@ -760,7 +759,6 @@ def _fx_form(
         blocked=blocked,
         balances=_balances(ctx),
         currencies=CURRENCIES,
-        names=CURRENCY_NAMES,
         symbols=CURRENCY_SYMBOLS,
         frm=frm,
         to=to,

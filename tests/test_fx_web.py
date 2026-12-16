@@ -305,10 +305,10 @@ def test_activity_shows_conversions_with_both_amounts(app, db, make_user, login)
         login(client, alice)
         page = client.get("/activity").text
         for text in (
-            "Converted NGN to USD",
+            "NGN → USD",
             "−₦12,500.00",
             "+$10.00",
-            "Converted USD to GBP",
+            "USD → GBP",
             "−$5.00",
             "+£3.12",
             c1.reference,
@@ -317,6 +317,6 @@ def test_activity_shows_conversions_with_both_amounts(app, db, make_user, login)
         ):
             assert text in page, text
         only = client.get("/activity?type=conversions").text
-        assert "Converted NGN to USD" in only and "Bob Bello" not in only
-        assert "Converted" not in client.get("/activity?type=transfers").text
-        assert "Converted NGN to USD" in client.get("/home").text  # recent transactions
+        assert "NGN → USD" in only and "Bob Bello" not in only
+        assert "→" not in client.get("/activity?type=transfers").text
+        assert "NGN → USD" in client.get("/home").text  # recent transactions

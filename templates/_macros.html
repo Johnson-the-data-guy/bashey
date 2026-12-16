@@ -8,8 +8,8 @@
       {% else %}<i data-lucide="arrow-up-right" class="h-5 w-5"></i>{% endif %}
     </span>
     <div class="min-w-0 flex-1">
-      <p class="truncate text-[15px] font-medium">{% if row.kind == 'conversion' %}Converted {{ row.counterparty }}{% else %}{{ row.counterparty }}{% endif %}</p>
-      <p class="truncate text-xs muted">{{ (row.created_at | clock) if time_only else (row.created_at | when) }}{% if row.note %} · {{ row.note }}{% endif %}</p>
+      <p class="truncate text-[15px] font-medium">{% if row.kind == 'conversion' %}{{ row.currency }} → {{ row.to_currency }}{% else %}{{ row.counterparty }}{% endif %}</p>
+      <p class="truncate text-xs muted">{{ (row.created_at | clock) if time_only else (row.created_at | when) }}{% if row.kind == 'conversion' %} · Conversion{% elif row.note %} · {{ row.note }}{% endif %}</p>
     </div>
     {% if row.kind == 'conversion' %}
     <div class="shrink-0 text-right tabular-nums">
@@ -90,11 +90,11 @@
     <a href="/fx" class="text-sm font-medium text-accent">Convert</a>
   </div>
   {% if rates %}
-  <ul class="mt-3 grid grid-cols-3 gap-2">
+  <ul class="mt-3 divide-y divide-black/[0.05] rounded-2xl bg-black/[0.03] px-4 dark:divide-white/[0.06] dark:bg-white/[0.04]">
     {% for code, label, value in rates["items"] %}
-    <li class="rounded-2xl bg-black/[0.03] px-3 py-2.5 dark:bg-white/[0.04]">
-      <p class="text-xs muted">{{ label }}</p>
-      <p class="mt-0.5 truncate font-semibold tabular-nums">{{ value }}</p>
+    <li class="flex items-center justify-between gap-4 py-2.5 text-sm">
+      <span class="muted">{{ label }}</span>
+      <span class="font-semibold tabular-nums">{{ value }}</span>
     </li>
     {% endfor %}
   </ul>

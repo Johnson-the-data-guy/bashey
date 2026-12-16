@@ -8,7 +8,7 @@
 <nav class="reveal mt-5 flex gap-2 overflow-x-auto" aria-label="Filter">
   {% for key, label in [("all", "All"), ("transfers", "Transfers"), ("deposits", "Deposits"), ("conversions", "Conversions")] %}
   <a href="/activity{{ '' if key == 'all' else '?type=' ~ key }}"
-     class="shrink-0 rounded-full border px-4 py-1.5 text-sm font-medium transition {{ 'border-transparent bg-ink text-white dark:bg-white dark:text-ink' if kind == key else 'border-black/10 text-zinc-600 hover:text-ink dark:border-white/15 dark:text-zinc-400 dark:hover:text-white' }}"
+     class="shrink-0 rounded-full border px-3 py-1.5 sm:px-4 text-sm font-medium transition {{ 'border-transparent bg-ink text-white dark:bg-white dark:text-ink' if kind == key else 'border-black/10 text-zinc-600 hover:text-ink dark:border-white/15 dark:text-zinc-400 dark:hover:text-white' }}"
      {% if kind == key %}aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>
