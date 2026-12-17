@@ -1,6 +1,13 @@
 /* Bashey: small hand-written layer on top of Tailwind (CDN). */
 html { scroll-behavior: smooth; color-scheme: light; }
 html.dark { color-scheme: dark; }
+
+/* Native <select> lists. Some browsers (Chrome/Edge on Windows) paint the open list from the
+   select's own colours and can't use the translucent dark .input fill, so the list came up white
+   with white option text. Solid theme colours for the control and every option fix that.
+   :root keeps these above .input (whose dark: variant is two classes). */
+:root select, :root select option, :root select optgroup { background-color: #ffffff; color: #0B0B0F; }
+:root.dark select, :root.dark select option, :root.dark select optgroup { background-color: #15151B; color: #ffffff; }
 h1, h2, h3, .font-display { font-family: "Plus Jakarta Sans", Inter, system-ui, sans-serif; letter-spacing: -0.02em; }
 
 /* Backgrounds: light = soft violet -> blue -> white; dark = near-black with a faint glow. */
