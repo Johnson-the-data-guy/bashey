@@ -706,6 +706,9 @@ def _fx_rates(ctx: Ctx, background: BackgroundTasks) -> fx.Rates | None:
     return rates
 
 
+FX_PAUSED = "Conversions are paused."
+
+
 def _rates_card(rates: fx.Rates | None) -> dict | None:
     """What the rates card shows: ₦ per 1 unit of each foreign currency, and when it updated."""
     if rates is None:
@@ -744,7 +747,9 @@ def _fx_form(
     to = to if to in CURRENCIES and to != frm else ("USD" if frm != "USD" else "NGN")
     rates = _fx_rates(ctx, background)
     blocked = None
-    if rates is None:
+    if not ctx.settings.fx_enabled:
+        blocked = FX_PAUSED
+    elif rates is None:
         blocked = "Exchange rates aren't available right now, so conversions are paused."
     elif rates.is_stale():
         blocked = (
@@ -804,6 +809,8 @@ def fx_quote(
     amount: str = Query("", max_length=20),
 ):
     """Live preview for the /fx form, from the stored rate (the same maths the ledger uses)."""
+    if not ctx.settings.fx_enabled:
+        return JSONResponse({"ok": False, "error": FX_PAUSED})
     rates = fx.latest(ctx.db)
     balances = _balances(ctx)
     try:
@@ -836,6 +843,8 @@ def fx_review(
     amount: str = Form(""),
 ):
     check_csrf(ctx, csrf_token)
+    if not ctx.settings.fx_enabled:
+        return _fx_form(ctx, background, frm, to, amount, status_code=503)
     try:
         if frm not in CURRENCIES or to not in CURRENCIES:
             raise fx.FxError("bad_currency", "Choose NGN, USD, GBP or EUR")
@@ -867,6 +876,9 @@ def fx_confirm(
         minor, rate_id = int(amount_minor), int(fx_rate_id)
     except ValueError:
         minor, rate_id = 0, 0
+    if not ctx.settings.fx_enabled:  # kill switch: nothing reaches the ledger
+        log.warning("conversion refused: FX_ENABLED is false")
+        return _fx_form(ctx, background, frm, to, _minor_text(minor), status_code=503)
     try:
         result = ledger.convert(
             ctx.db,

@@ -28,7 +28,7 @@ os.environ.update(
         "ENV": "test",
     }
 )
-for var in ("REDIS_URL", "BREVO_API_KEY", "MAIL_FROM", "SUPPORT_EMAIL"):
+for var in ("REDIS_URL", "BREVO_API_KEY", "MAIL_FROM", "SUPPORT_EMAIL", "FX_ENABLED"):
     os.environ.pop(var, None)
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -54,6 +54,32 @@ def no_fx_network(monkeypatch):
         raise httpx.ConnectError("network disabled in tests")
 
     monkeypatch.setattr(fx, "_http_get", unreachable)
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "books_may_be_broken: the test corrupts the books on purpose; skip the after-test check",
+    )
+
+
+@pytest.fixture(autouse=True)
+def books_balance_after_test(request):
+    """The invariant, after every database test (so after every transfer, funding and
+    conversion any test makes): the read-only reconciliation finds nothing. Every account's
+    balance equals the sum of its ledger rows, and per currency the ledger rows and the
+    balances of ALL accounts (users, FX houses, settlement) sum to zero, so no conversion or
+    transfer created or destroyed money."""
+    maker = request.getfixturevalue("Session") if "Session" in request.fixturenames else None
+    yield
+    if maker is None or request.node.get_closest_marker("books_may_be_broken"):
+        return
+    from bashey import reconcile
+
+    with maker() as s:
+        report = reconcile.check(s)
+        s.rollback()
+    assert report.ok, reconcile.render(report)
 
 
 @pytest.fixture(scope="session")
