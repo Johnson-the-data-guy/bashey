@@ -22,13 +22,22 @@ os.environ.update(
         "BASE_URL": "http://testserver",
         "GOOGLE_CLIENT_ID": "test-client.apps.googleusercontent.com",
         "GOOGLE_CLIENT_SECRET": "test-google-secret",
+        "PIN_PEPPER": "test-pin-pepper-test-pin-pepper-0123456789",
         "PAYSTACK_SECRET_KEY": "sk_test_dummy",
         "PAYSTACK_PUBLIC_KEY": "pk_test_dummy",
         "LOG_LEVEL": "WARNING",
         "ENV": "test",
     }
 )
-for var in ("REDIS_URL", "BREVO_API_KEY", "MAIL_FROM", "SUPPORT_EMAIL", "FX_ENABLED"):
+for var in (
+    "REDIS_URL",
+    "BREVO_API_KEY",
+    "MAIL_FROM",
+    "SUPPORT_EMAIL",
+    "FX_ENABLED",
+    "SESSION_IDLE_MINUTES",
+    "SESSION_MAX_HOURS",
+):
     os.environ.pop(var, None)
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -129,11 +138,15 @@ def db(Session):
 
 
 _counter = iter(range(1, 10_000))
+TEST_PIN = "135790"
 
 
 @pytest.fixture
-def make_user(db):
-    def _make(name: str = "Ada Obi", balance_kobo: int = 0):
+def make_user(db, settings):
+    """Makes a user with an NGN account, and by default a transaction PIN (TEST_PIN).
+    pin=None makes a user who hasn't set one, like users from before PINs existed."""
+
+    def _make(name: str = "Ada Obi", balance_kobo: int = 0, pin: str | None = TEST_PIN):
         n = next(_counter)
         user = ledger.get_or_create_user(
             db, google_sub=f"sub-{n}", email=f"user{n}@example.com", name=name, avatar_url=None
@@ -149,6 +162,11 @@ def make_user(db):
             )
             db.refresh(account)
         db.commit()
+        if pin is not None:
+            from bashey import pin as pins
+
+            pins.set_pin(db, user_id=user.id, pin=pin, pepper=settings.pin_pepper, kind="set")
+            db.refresh(user)
         return user, account
 
     return _make

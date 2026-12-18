@@ -56,6 +56,27 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(200))
     avatar_url: Mapped[str | None] = mapped_column(String(1000))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Transaction PIN (bashey/pin.py). pin_hash NULL means "PIN not set". Never the PIN itself.
+    pin_hash: Mapped[str | None] = mapped_column(String(200))
+    pin_set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pin_failed_attempts: Mapped[int | None] = mapped_column(Integer, server_default="0")
+    pin_locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PinEvent(Base):
+    """One row per PIN set, change or reset; the PIN alert email is keyed on its id."""
+
+    __tablename__ = "pin_events"
+    __table_args__ = (
+        CheckConstraint("kind IN ('set', 'changed', 'reset')", name="ck_pin_events_kind"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(10))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Account(Base):
@@ -217,6 +238,9 @@ class WebSession(Base):
     data: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    # Last recorded activity, for the idle timeout. Written at most once a minute; NULL on
+    # sessions from before migration 0005 until their next request.
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class LoginEvent(Base):
@@ -232,19 +256,22 @@ class LoginEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-ALERT_KINDS = ("signin", "transfer", "deposit")
+ALERT_KINDS = ("signin", "transfer", "deposit", "pin")
 
 
 class EmailAlert(Base):
     """One row per (kind, event, recipient). The unique key makes alerts at-most-once.
 
-    event_id is a login_events.id (signin), transfers.id (transfer) or fundings.id (deposit).
+    event_id is a login_events.id (signin), transfers.id (transfer), fundings.id (deposit) or
+    pin_events.id (pin).
     """
 
     __tablename__ = "email_alerts"
     __table_args__ = (
         UniqueConstraint("kind", "event_id", "user_id", name="uq_email_alerts_event_user"),
-        CheckConstraint("kind IN ('signin', 'transfer', 'deposit')", name="ck_email_alerts_kind"),
+        CheckConstraint(
+            "kind IN ('signin', 'transfer', 'deposit', 'pin')", name="ck_email_alerts_kind_v2"
+        ),
         CheckConstraint(
             "status IN ('pending', 'sending', 'retry', 'sent', 'logged', 'failed', 'unknown')",
             name="ck_email_alerts_status",

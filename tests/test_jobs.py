@@ -204,3 +204,55 @@ def test_brevo_rejection_raises_so_rq_retries(settings, db, pair, brevo, status_
     assert run("transfer", t.id, ua.id, settings) == "sent"
     assert run("transfer", t.id, ua.id, settings) == "sent"
     assert alert(db, "transfer", t.id, ua.id).attempts == 2 and len(brevo.sent) == 2
+
+
+def test_pin_set_and_change_send_one_alert_each(app, db, make_user, login, brevo, settings):
+    from bashey.models import PinEvent
+
+    user, _ = make_user("Ada Obi", pin=None)
+    with TestClient(app, follow_redirects=False) as client:
+        csrf = login(client, user)
+        r = client.post(
+            "/pin/set", data={"csrf_token": csrf, "new_pin": "246813", "confirm_pin": "246813"}
+        )
+        assert r.status_code == 303
+        r = client.post(
+            "/pin/change",
+            data={
+                "csrf_token": csrf,
+                "current_pin": "246813",
+                "new_pin": "975310",
+                "confirm_pin": "975310",
+            },
+        )
+        assert r.status_code == 303
+    events = db.scalars(select(PinEvent).order_by(PinEvent.created_at)).all()
+    assert [e.kind for e in events] == ["set", "changed"]
+    for _ in range(2):  # re-delivered jobs don't send twice
+        for e in events:
+            run("pin", e.id, user.id, settings)
+    assert [m["subject"] for m in brevo.sent] == [
+        "Your Bashey transaction PIN was set",
+        "Your Bashey transaction PIN was changed",
+    ]
+    changed = brevo.sent[1]
+    assert "Your Bashey transaction PIN was changed." in changed["htmlContent"]
+    assert (
+        "Your Bashey transaction PIN was changed.\n" in changed["textContent"]
+        and "If this wasn't you, contact support: support@example.com" in changed["textContent"]
+    )
+    for m in brevo.sent:
+        body = m["textContent"] + m["htmlContent"]
+        assert "246813" not in body and "975310" not in body  # never the PIN itself
+        assert m["to"][0]["email"] == user.email and "attachment" not in m
+    assert {alert(db, "pin", e.id, user.id).status for e in events} == {"sent"}
+
+
+def test_pin_alert_refused_for_another_user(settings, db, make_user, brevo):
+    from bashey import pin as pins
+
+    ada, _ = make_user("Ada Obi", pin=None)
+    eve, _ = make_user("Eve")
+    event = pins.set_pin(db, user_id=ada.id, pin="246813", pepper=settings.pin_pepper, kind="set")
+    assert run("pin", event.id, eve.id, settings) == "missing"
+    assert brevo.sent == []

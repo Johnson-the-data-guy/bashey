@@ -15,7 +15,7 @@ from sqlalchemy import case, func, select
 from bashey import ledger
 from bashey.models import CURRENCIES, Account, LedgerEntry
 
-from .conftest import needs_db
+from .conftest import TEST_PIN, needs_db
 from .test_conversions import assert_books_balance_per_currency
 from .test_fx_web import confirm_data, hidden, review, store_rates
 
@@ -96,6 +96,7 @@ def test_ngn_conversion_debits_naira_everywhere(app, db, make_user, login, to):
                 "amount_kobo": "10000000",  # the whole pre-conversion ₦100,000
                 "note": "",
                 "idempotency_key": "full-amount-after-fx",
+                "pin": TEST_PIN,  # the right PIN, so the balance check is what refuses it
             },
         )
         assert full.status_code == 422 and "Insufficient balance" in full.text
@@ -107,8 +108,11 @@ def test_ngn_conversion_debits_naira_everywhere(app, db, make_user, login, to):
         sent = client.post(
             "/send/confirm",
             data={
-                k: hidden(ok.text, k)
-                for k in ("csrf_token", "account", "amount_kobo", "note", "idempotency_key")
+                "pin": TEST_PIN,
+                **{
+                    k: hidden(ok.text, k)
+                    for k in ("csrf_token", "account", "amount_kobo", "note", "idempotency_key")
+                },
             },
         )
         assert sent.status_code == 303

@@ -32,8 +32,8 @@ cp .env.example .env
 ```
 
 Edit `.env`. To start the web process you need `DATABASE_URL`, `SECRET_KEY`, `PORT`, `RELEASE`,
-`BASE_URL`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Use placeholders like these and never
-commit `.env`:
+`BASE_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `PIN_PEPPER`. Use placeholders like
+these and never commit `.env`:
 
 ```bash
 DATABASE_URL=postgresql://<db-user>:<db-password>@127.0.0.1:5432/bashey
@@ -41,10 +41,14 @@ SECRET_KEY=<at least 32 random characters>
 BASE_URL=http://localhost:8000
 GOOGLE_CLIENT_ID=<your-client-id>.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=<your-client-secret>
+PIN_PEPPER=<at least 32 random characters, different from SECRET_KEY>
 REDIS_URL=redis://127.0.0.1:6379/0          # optional
 ```
 
-Generate a `SECRET_KEY` with `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+Generate `SECRET_KEY` and `PIN_PEPPER` (two different values) with
+`python -c "import secrets; print(secrets.token_urlsafe(48))"`. `PIN_PEPPER` is mixed into every
+transaction PIN before hashing; changing it invalidates every PIN (users reset theirs with
+"Forgot PIN").
 `PORT=8000` and `RELEASE=local` are already set in the example file. The Paystack and Brevo
 variables are optional (see [Third-party setup](#third-party-setup)).
 
@@ -156,7 +160,7 @@ address and the subject.
 ### Processes
 | Process | Runs on | Start command | Listens on | Env vars |
 |---|---|---|---|---|
-| web | api1, api2 | `gunicorn -k uvicorn.workers.UvicornWorker -b 0.0.0.0:$PORT bashey.main:app` | 8000 | DATABASE_URL, SECRET_KEY (same on all servers), PORT, RELEASE, BASE_URL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET; optional REDIS_URL, PAYSTACK_*, BREVO_API_KEY, MAIL_FROM, SUPPORT_EMAIL |
+| web | api1, api2 | `gunicorn -k uvicorn.workers.UvicornWorker -b 0.0.0.0:$PORT bashey.main:app` | 8000 | DATABASE_URL, SECRET_KEY and PIN_PEPPER (each the same on all servers), PORT, RELEASE, BASE_URL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET; optional REDIS_URL, PAYSTACK_*, BREVO_API_KEY, MAIL_FROM, SUPPORT_EMAIL, SESSION_IDLE_MINUTES (default 10), SESSION_MAX_HOURS (default 12) |
 | worker | api1, api2 | `python -m bashey.worker` | ✎ nothing | DATABASE_URL, REDIS_URL, BASE_URL; BREVO_API_KEY, MAIL_FROM, SUPPORT_EMAIL |
 | Postgres | db1 | systemd | ✎ 5432 | — |
 | Redis | db1 | systemd | ✎ 6379 | — |

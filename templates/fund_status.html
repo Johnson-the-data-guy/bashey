@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Funding status{% endblock %}
-{% block head %}{% if funding.status == 'pending' and provider_status not in ('abandoned', 'failed', 'reversed') %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block head %}{% if funding.status == 'pending' and provider_status not in ('abandoned', 'failed', 'reversed') %}<meta http-equiv="refresh" content="3; url=/fund/callback?reference={{ funding.reference | urlencode }}&amp;passive=1">{% endif %}{% endblock %}
 {% block content %}
 {% set waiting = funding.status == 'pending' and provider_status not in ('abandoned', 'failed', 'reversed') %}
 <section class="reveal card mt-4 flex flex-col items-center p-8 text-center">

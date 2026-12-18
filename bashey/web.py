@@ -12,9 +12,9 @@ import logging
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from . import fx, google_oauth, ledger, paystack, receipts, useragent
+from . import pin as pins
 from . import sessions as sess
 from .config import Settings
 from .db import get_sessionmaker, session_scope
@@ -112,8 +113,17 @@ templates.env.filters.update(
 # --------------------------------------------------------------------------- request context
 
 
+# Never count as the user doing something, whatever the client sends: the idle dialog's status
+# check, and the sign-out it does when time runs out.
+PASSIVE_PATHS = ("/session/status", "/session/timeout")
+
+
 class LoginRequired(Exception):
-    pass
+    """Not signed in. `ended` says why a session just ended (sessions.ENDED_*), if one did."""
+
+    def __init__(self, ended: str | None = None):
+        super().__init__(ended)
+        self.ended = ended
 
 
 @dataclass
@@ -124,6 +134,7 @@ class Ctx:
     session: WebSession | None
     user: User | None
     account: Account | None
+    ended: str | None = None  # a session just ended: sessions.ENDED_IDLE / ENDED_LIMIT
 
 
 def get_db(request: Request):
@@ -132,18 +143,21 @@ def get_db(request: Request):
 
 def current(request: Request, db: Session = Depends(get_db)) -> Ctx:
     settings: Settings = request.app.state.settings
-    row = sess.load(db, settings, request.cookies.get(sess.COOKIE_NAME))
+    row, ended = sess.load(db, settings, request.cookies.get(sess.COOKIE_NAME))
+    if row is not None:
+        passive = sess.is_passive(request) or request.url.path in PASSIVE_PATHS
+        sess.touch(db, row, passive=passive)
     user = account = None
     if row is not None and row.user_id is not None:
         user = db.get(User, row.user_id)
         account = ledger.account_for_user(db, row.user_id) if user else None
     db.commit()  # end the read transaction; services open their own
-    return Ctx(request, settings, db, row, user, account)
+    return Ctx(request, settings, db, row, user, account, ended)
 
 
 def signed_in(ctx: Ctx = Depends(current)) -> Ctx:
     if ctx.user is None or ctx.account is None:
-        raise LoginRequired()
+        raise LoginRequired(ctx.ended)
     return ctx
 
 
@@ -168,6 +182,7 @@ def render(ctx: Ctx, name: str, status_code: int = 200, **context) -> Response:
         "csrf_token": ctx.session.csrf_token if ctx.session else "",
         "paystack_enabled": ctx.settings.paystack_enabled,
         "nonce": ctx.request.state.csp_nonce,
+        "session_clock": session_clock(ctx) if ctx.user else None,
         "support_href": (
             support_mailto(
                 ctx.settings.support_email, ctx.account.account_number if ctx.account else None
@@ -179,6 +194,26 @@ def render(ctx: Ctx, name: str, status_code: int = 200, **context) -> Response:
     return templates.TemplateResponse(
         ctx.request, name, {**base, **context}, status_code=status_code
     )
+
+
+def _ms(dt: datetime) -> int:
+    return int(dt.timestamp() * 1000)
+
+
+def session_clock(ctx: Ctx) -> dict | None:
+    """For the idle warning in app.js, as epoch milliseconds: when the session ends if nothing
+    more happens, its hard 12-hour end, and the server's clock (the browser's may be off)."""
+    row = ctx.session
+    ends = sess.ends_at(ctx.settings, row) if row is not None else None
+    if ends is None:
+        return None
+    return {
+        "ends_at": _ms(ends),
+        "hard_at": _ms(sess.hard_end(ctx.settings, row)),
+        "now": _ms(datetime.now(UTC)),
+        "idle_minutes": ctx.settings.session_idle_minutes,
+        "max_hours": ctx.settings.session_max_hours,
+    }
 
 
 def render_error(request: Request, status_code: int, message: str) -> Response:
@@ -204,24 +239,65 @@ def render_error(request: Request, status_code: int, message: str) -> Response:
 
 
 @router.get("/")
-def landing(ctx: Ctx = Depends(current), error: str | None = None):
+def landing(
+    ctx: Ctx = Depends(current),
+    error: str | None = None,
+    signed_out: str | None = Query(None, max_length=10),
+):
     if ctx.user is not None:
         return RedirectResponse("/home", status_code=303)
     messages = {
         "login": "Google sign-in didn't complete. Please try again.",
         "state": "That sign-in link expired. Please try again.",
     }
-    return render(ctx, "landing.html", error=messages.get(error or ""))
+    response = render(
+        ctx,
+        "landing.html",
+        error=messages.get(error or ""),
+        notice=signed_out_message(ctx.settings, signed_out or ctx.ended),
+    )
+    if ctx.ended:
+        sess.clear_cookie(response, ctx.settings)
+    return response
+
+
+def signed_out_message(settings: Settings, ended: str | None) -> str | None:
+    if ended == sess.ENDED_IDLE:
+        n = settings.session_idle_minutes
+        return f"You were signed out after {n} minutes of inactivity"
+    if ended == sess.ENDED_LIMIT:
+        h = settings.session_max_hours
+        hours = f"{h} hour{'' if h == 1 else 's'}"
+        return f"For your security, you're signed out {hours} after signing in. Sign in again."
+    return None
+
+
+# Where a flow may send the user back to (after setting a PIN or signing in again): local
+# paths under these prefixes only, never another site.
+NEXT_PREFIXES = ("/send", "/fx", "/pin")
+
+
+def safe_next(raw: str | None) -> str | None:
+    """`raw` if it is a local path under NEXT_PREFIXES, else None (no open redirects)."""
+    if not raw or len(raw) > 300 or "\\" in raw or any(ord(c) < 32 for c in raw):
+        return None
+    parts = urlsplit(raw)
+    if parts.scheme or parts.netloc or not raw.startswith("/") or raw.startswith("//"):
+        return None
+    if not any(parts.path == p or parts.path.startswith(p + "/") for p in NEXT_PREFIXES):
+        return None
+    return raw
 
 
 @router.get("/auth/google/login")
-def google_login(ctx: Ctx = Depends(current)):
+def google_login(ctx: Ctx = Depends(current), next: str | None = Query(None, max_length=300)):  # noqa: A002
     url, state, verifier = google_oauth.start(ctx.settings)
     if secrets.randbelow(20) == 0:
-        sess.purge_expired(ctx.db)  # cheap housekeeping, ~5% of logins
-    token, _ = sess.create(
-        ctx.db, ctx.settings, user_id=None, data={"oauth_state": state, "pkce": verifier}
-    )
+        sess.purge_expired(ctx.db, ctx.settings)  # cheap housekeeping, ~5% of logins
+    data = {"oauth_state": state, "pkce": verifier}
+    if safe_next(next):
+        data["next"] = safe_next(next)
+    token, _ = sess.create(ctx.db, ctx.settings, user_id=None, data=data)
     response = RedirectResponse(url, status_code=302)
     sess.set_cookie(response, ctx.settings, token, login=False)
     return response
@@ -263,7 +339,7 @@ def google_callback(
     ctx.db.add(event)
     ctx.db.commit()
     queue_alerts(ctx.settings, background, [("signin", event.id, user.id)])
-    response = RedirectResponse("/home", status_code=303)
+    response = RedirectResponse(safe_next(data.get("next")) or "/home", status_code=303)
     sess.set_cookie(response, ctx.settings, token, login=True)
     return response
 
@@ -524,6 +600,50 @@ async def paystack_webhook(request: Request, background: BackgroundTasks):
     return {"status": result}
 
 
+# --------------------------------------------------------------------------- PIN gate
+
+
+def _needs_pin_setup(ctx: Ctx, back: str) -> Response | None:
+    """Users without a transaction PIN go to /pin/set first, then back to `back`."""
+    if pins.has_pin(ctx.user):
+        return None
+    return RedirectResponse(
+        "/pin/set?" + urlencode({"next": safe_next(back) or ""}), status_code=303
+    )
+
+
+def _here(ctx: Ctx) -> str:
+    url = ctx.request.url
+    return url.path + (f"?{url.query}" if url.query else "")
+
+
+def _check_pin(ctx: Ctx, pin: str) -> pins.PinCheck:
+    """Verify the PIN in its own transaction, before any money row is touched."""
+    check = pins.verify(ctx.db, user_id=ctx.user.id, pin=pin, pepper=ctx.settings.pin_pepper)
+    if not check.ok:
+        ctx.db.refresh(ctx.user)  # attempts / lock as just recorded
+        log.info("transaction pin rejected", extra={"event": check.code})
+    return check
+
+
+def _pin_state(ctx: Ctx) -> dict:
+    """Template context for the PIN field on a confirm sheet."""
+    locked = pins.is_locked(ctx.user)
+    return {
+        "pin_locked": locked,
+        "pin_error": pins.lock_message(ctx.user.pin_locked_until) if locked else None,
+    }
+
+
+def _pin_status(check: pins.PinCheck) -> int:
+    return 423 if check.code == "locked" else 422
+
+
+def _send_back(account: str) -> str:
+    number = (account or "").strip()
+    return f"/send/amount?account={number}" if ledger.ACCOUNT_NUMBER_RE.match(number) else "/send"
+
+
 # --------------------------------------------------------------------------- send
 
 
@@ -542,6 +662,8 @@ def _recipient_or_error(ctx: Ctx, number: str) -> tuple[Account | None, str | No
 
 @router.get("/send")
 def send_start(ctx: Ctx = Depends(signed_in), account: str = Query("", max_length=20)):
+    if redirect := _needs_pin_setup(ctx, _here(ctx)):
+        return redirect
     return render(ctx, "send_recipient.html", tab="send", number=account, error=None)
 
 
@@ -555,6 +677,8 @@ def send_lookup(ctx: Ctx = Depends(signed_in), account: str = Query("", max_leng
 
 @router.get("/send/amount")
 def send_amount(ctx: Ctx = Depends(signed_in), account: str = Query("", max_length=20)):
+    if redirect := _needs_pin_setup(ctx, _here(ctx)):
+        return redirect
     recipient, error = _recipient_or_error(ctx, account)
     if recipient is None:
         return render(
@@ -574,6 +698,8 @@ def send_review(
     note: str = Form(""),
 ):
     check_csrf(ctx, csrf_token)
+    if redirect := _needs_pin_setup(ctx, _send_back(account)):
+        return redirect
     recipient, error = _recipient_or_error(ctx, account)
     if recipient is None:
         return render(
@@ -603,6 +729,7 @@ def send_review(
         amount_kobo=kobo,
         note=clean,
         idempotency_key=uuid.uuid4().hex,
+        **_pin_state(ctx),
     )
 
 
@@ -615,12 +742,42 @@ def send_confirm(
     amount_kobo: str = Form(""),
     note: str = Form(""),
     idempotency_key: str = Form(""),
+    pin: str = Form(""),
 ):
     check_csrf(ctx, csrf_token)
     try:
         kobo = int(amount_kobo)
     except ValueError:
         kobo = 0
+    if redirect := _needs_pin_setup(ctx, _send_back(account)):
+        return redirect
+    # The PIN is checked first, in its own transaction. A wrong or locked PIN re-shows the same
+    # sheet with the same idempotency key: no account row is locked and nothing moves.
+    check = _check_pin(ctx, pin)
+    if not check.ok:
+        recipient = ledger.find_account_by_number(ctx.db, account)
+        ctx.db.commit()
+        if recipient is None:
+            return render(
+                ctx,
+                "send_recipient.html",
+                tab="send",
+                number=account,
+                error="No Bashey account has that number",
+                status_code=422,
+            )
+        return render(
+            ctx,
+            "send_confirm.html",
+            tab="send",
+            recipient=recipient,
+            amount_kobo=kobo,
+            note=note,
+            idempotency_key=idempotency_key,
+            pin_locked=check.code == "locked",
+            pin_error=check.message,
+            status_code=_pin_status(check),
+        )
     try:
         result = ledger.make_transfer(
             ctx.db,
@@ -774,8 +931,18 @@ def _fx_form(
 
 
 def _render_fx_confirm(
-    ctx: Ctx, q: fx.Quote, idempotency_key: str, notice: str | None = None, status_code=200
+    ctx: Ctx,
+    q: fx.Quote,
+    idempotency_key: str,
+    notice: str | None = None,
+    status_code=200,
+    check: pins.PinCheck | None = None,
 ):
+    pin_context = (
+        {"pin_locked": check.code == "locked", "pin_error": check.message}
+        if check is not None
+        else _pin_state(ctx)
+    )
     return render(
         ctx,
         "fx_confirm.html",
@@ -787,7 +954,13 @@ def _render_fx_confirm(
         idempotency_key=idempotency_key,
         notice=notice,
         status_code=status_code,
+        **pin_context,
     )
+
+
+def _fx_back(frm: str, to: str, amount: str) -> str:
+    params = {"from": frm, "to": to, "amount": amount}
+    return "/fx?" + urlencode({k: v for k, v in params.items() if v and len(v) <= 20})
 
 
 @router.get("/fx")
@@ -798,6 +971,8 @@ def fx_page(
     to: str = Query("USD", max_length=3),
     amount: str = Query("", max_length=20),
 ):
+    if redirect := _needs_pin_setup(ctx, _here(ctx)):
+        return redirect
     return _fx_form(ctx, background, frm, to, amount)
 
 
@@ -845,6 +1020,8 @@ def fx_review(
     check_csrf(ctx, csrf_token)
     if not ctx.settings.fx_enabled:
         return _fx_form(ctx, background, frm, to, amount, status_code=503)
+    if redirect := _needs_pin_setup(ctx, _fx_back(frm, to, amount)):
+        return redirect
     try:
         if frm not in CURRENCIES or to not in CURRENCIES:
             raise fx.FxError("bad_currency", "Choose NGN, USD, GBP or EUR")
@@ -870,6 +1047,7 @@ def fx_confirm(
     amount_minor: str = Form(""),
     fx_rate_id: str = Form(""),
     idempotency_key: str = Form(""),
+    pin: str = Form(""),
 ):
     check_csrf(ctx, csrf_token)
     try:
@@ -879,6 +1057,28 @@ def fx_confirm(
     if not ctx.settings.fx_enabled:  # kill switch: nothing reaches the ledger
         log.warning("conversion refused: FX_ENABLED is false")
         return _fx_form(ctx, background, frm, to, _minor_text(minor), status_code=503)
+    if redirect := _needs_pin_setup(ctx, _fx_back(frm, to, _minor_text(minor))):
+        return redirect
+    # As for transfers: PIN first, in its own transaction; on failure nothing is locked or moved
+    # and the sheet comes back with the same idempotency key.
+    check = _check_pin(ctx, pin)
+    if not check.ok:
+        try:
+            q = fx.quote(fx.latest(ctx.db), frm, to, minor)
+            ctx.db.commit()
+        except fx.FxError as exc:
+            ctx.db.commit()
+            return _fx_form(
+                ctx, background, frm, to, _minor_text(minor), error=exc.message, status_code=422
+            )
+        notice = (
+            "The exchange rate has just updated. Check the new amount."
+            if q.rates_id != rate_id
+            else None
+        )
+        return _render_fx_confirm(
+            ctx, q, idempotency_key, notice, status_code=_pin_status(check), check=check
+        )
     try:
         result = ledger.convert(
             ctx.db,
@@ -923,3 +1123,179 @@ def fx_success(reference: str, ctx: Ctx = Depends(signed_in)):
         c=conversion,
         rate=fx.rate_label(conversion.from_currency, conversion.to_currency, conversion.rate),
     )
+
+
+# --------------------------------------------------------------------------- transaction PIN
+
+FORGOT_PIN_WINDOW = timedelta(minutes=5)  # how recent the Google sign-in must be
+
+
+def _signed_in_recently(ctx: Ctx) -> bool:
+    """True if this session came from a Google sign-in in the last 5 minutes. A session is
+    created fresh at every sign-in (google_callback), so its created_at is the sign-in time."""
+    created = ctx.session.created_at if ctx.session else None
+    return bool(created and datetime.now(UTC) - created <= FORGOT_PIN_WINDOW)
+
+
+def _pin_page(ctx: Ctx, name: str, status_code: int = 200, **context) -> Response:
+    locked = pins.is_locked(ctx.user)
+    return render(
+        ctx,
+        name,
+        tab="home",
+        locked=pins.lock_message(ctx.user.pin_locked_until) if locked else None,
+        status_code=status_code,
+        **context,
+    )
+
+
+def _pin_done(ctx: Ctx, kind: str, next_url: str | None) -> Response:
+    if next_url:
+        return RedirectResponse(next_url, status_code=303)
+    return RedirectResponse(f"/pin/done?k={kind}", status_code=303)
+
+
+@router.get("/pin/set")
+def pin_set_page(ctx: Ctx = Depends(signed_in), next: str | None = Query(None, max_length=300)):  # noqa: A002
+    if pins.has_pin(ctx.user):
+        return RedirectResponse("/pin/change", status_code=303)
+    return _pin_page(ctx, "pin_set.html", next=safe_next(next) or "", error=None)
+
+
+@router.post("/pin/set")
+def pin_set(
+    background: BackgroundTasks,
+    ctx: Ctx = Depends(signed_in),
+    csrf_token: str = Form(""),
+    new_pin: str = Form(""),
+    confirm_pin: str = Form(""),
+    next: str = Form(""),  # noqa: A002
+):
+    check_csrf(ctx, csrf_token)
+    if pins.has_pin(ctx.user):  # changing an existing PIN needs the current one
+        return RedirectResponse("/pin/change", status_code=303)
+    try:
+        new = pins.validate_new_pin(new_pin, confirm_pin)
+    except pins.PinError as exc:
+        return _pin_page(ctx, "pin_set.html", 422, next=safe_next(next) or "", error=exc.message)
+    event = pins.set_pin(
+        ctx.db, user_id=ctx.user.id, pin=new, pepper=ctx.settings.pin_pepper, kind="set"
+    )
+    queue_alerts(ctx.settings, background, [("pin", event.id, ctx.user.id)])
+    log.info("transaction pin set")
+    return _pin_done(ctx, "set", safe_next(next))
+
+
+@router.get("/pin/change")
+def pin_change_page(ctx: Ctx = Depends(signed_in)):
+    if not pins.has_pin(ctx.user):
+        return RedirectResponse("/pin/set", status_code=303)
+    return _pin_page(ctx, "pin_change.html", error=None)
+
+
+@router.post("/pin/change")
+def pin_change(
+    background: BackgroundTasks,
+    ctx: Ctx = Depends(signed_in),
+    csrf_token: str = Form(""),
+    current_pin: str = Form(""),
+    new_pin: str = Form(""),
+    confirm_pin: str = Form(""),
+):
+    check_csrf(ctx, csrf_token)
+    if not pins.has_pin(ctx.user):
+        return RedirectResponse("/pin/set", status_code=303)
+    try:  # check the new PIN first, so a typo there doesn't cost an attempt
+        new = pins.validate_new_pin(new_pin, confirm_pin)
+    except pins.PinError as exc:
+        return _pin_page(ctx, "pin_change.html", 422, error=exc.message)
+    check = pins.verify(
+        ctx.db, user_id=ctx.user.id, pin=current_pin, pepper=ctx.settings.pin_pepper
+    )
+    if not check.ok:
+        ctx.db.refresh(ctx.user)
+        return _pin_page(ctx, "pin_change.html", 422, error=check.message)
+    event = pins.set_pin(
+        ctx.db, user_id=ctx.user.id, pin=new, pepper=ctx.settings.pin_pepper, kind="changed"
+    )
+    queue_alerts(ctx.settings, background, [("pin", event.id, ctx.user.id)])
+    log.info("transaction pin changed")
+    return _pin_done(ctx, "changed", None)
+
+
+@router.get("/pin/forgot")
+def pin_forgot_page(ctx: Ctx = Depends(signed_in)):
+    if not pins.has_pin(ctx.user):
+        return RedirectResponse("/pin/set", status_code=303)
+    return _pin_page(ctx, "pin_forgot.html", recent=_signed_in_recently(ctx), error=None)
+
+
+@router.post("/pin/forgot")
+def pin_forgot(
+    background: BackgroundTasks,
+    ctx: Ctx = Depends(signed_in),
+    csrf_token: str = Form(""),
+    new_pin: str = Form(""),
+    confirm_pin: str = Form(""),
+):
+    check_csrf(ctx, csrf_token)
+    if not pins.has_pin(ctx.user):
+        return RedirectResponse("/pin/set", status_code=303)
+    if not _signed_in_recently(ctx):  # checked again at submit time
+        return _pin_page(
+            ctx,
+            "pin_forgot.html",
+            403,
+            recent=False,
+            error="For your security, sign in with Google again before resetting your PIN.",
+        )
+    try:
+        new = pins.validate_new_pin(new_pin, confirm_pin)
+    except pins.PinError as exc:
+        return _pin_page(ctx, "pin_forgot.html", 422, recent=True, error=exc.message)
+    event = pins.set_pin(
+        ctx.db, user_id=ctx.user.id, pin=new, pepper=ctx.settings.pin_pepper, kind="reset"
+    )
+    queue_alerts(ctx.settings, background, [("pin", event.id, ctx.user.id)])
+    log.info("transaction pin reset")
+    return _pin_done(ctx, "reset", None)
+
+
+@router.get("/pin/done")
+def pin_done(ctx: Ctx = Depends(signed_in), k: str = Query("set", max_length=10)):
+    titles = {"set": "PIN set", "changed": "PIN changed", "reset": "New PIN set"}
+    return render(ctx, "pin_done.html", tab="home", title=titles.get(k, "PIN saved"))
+
+
+# --------------------------------------------------------------------------- session timeout
+# The warning dialog in app.js. The server row decides when a session ends; these only let the
+# page ask when that is, extend it on "Stay signed in", and sign out when the time is up.
+
+
+@router.get("/session/status")
+def session_status(ctx: Ctx = Depends(signed_in)):
+    """Passive (PASSIVE_PATHS): checking doesn't extend the session."""
+    return JSONResponse(session_clock(ctx))
+
+
+@router.post("/session/ping")
+def session_ping(ctx: Ctx = Depends(signed_in), csrf_token: str = Form("")):
+    """The dialog's "Stay signed in". Not passive, so current() has just recorded activity."""
+    check_csrf(ctx, csrf_token)
+    return JSONResponse(session_clock(ctx))
+
+
+@router.post("/session/timeout")
+def session_timeout(ctx: Ctx = Depends(current), csrf_token: str = Form("")):
+    """The dialog's time ran out with no answer: sign out now and say why."""
+    if ctx.session is None or ctx.user is None:
+        return RedirectResponse(f"/?signed_out={ctx.ended or sess.ENDED_IDLE}", status_code=303)
+    check_csrf(ctx, csrf_token)
+    hard = sess.hard_end(ctx.settings, ctx.session)
+    near_hard = hard - datetime.now(UTC) <= timedelta(seconds=90)
+    reason = sess.ENDED_LIMIT if near_hard else sess.ENDED_IDLE
+    sess.destroy(ctx.db, ctx.session)
+    log.info("session timed out", extra={"event": reason})
+    response = RedirectResponse(f"/?signed_out={reason}", status_code=303)
+    sess.clear_cookie(response, ctx.settings)
+    return response

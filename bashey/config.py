@@ -21,6 +21,7 @@ REQUIRED = (
     "BASE_URL",
     "GOOGLE_CLIENT_ID",
     "GOOGLE_CLIENT_SECRET",
+    "PIN_PEPPER",
 )
 
 
@@ -45,6 +46,7 @@ class Settings:
     base_url: str
     google_client_id: str
     google_client_secret: str
+    pin_pepper: str  # HMAC key applied to transaction PINs before hashing (bashey/pin.py)
     paystack_secret_key: str | None
     paystack_public_key: str | None
     redis_url: str | None
@@ -54,6 +56,8 @@ class Settings:
     brevo_api_key: str | None
     support_email: str | None = None
     fx_enabled: bool = True  # FX_ENABLED: kill switch for currency conversions
+    session_idle_minutes: int = 10  # signed out after this long with no activity
+    session_max_hours: int = 12  # and this long after signing in, whatever the activity
 
     @property
     def is_dev(self) -> bool:
@@ -124,6 +128,24 @@ def env_flag(name: str, default: bool, process: str = "web") -> bool:
     _fail(process, f"{name} must be true or false (got {raw!r})")
 
 
+def _whole_number(process: str, name: str, default: int, low: int, high: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    if not raw.isdigit() or not low <= int(raw) <= high:
+        _fail(process, f"{name} must be a whole number from {low} to {high}")
+    return int(raw)
+
+
+def session_limits(process: str) -> tuple[int, int]:
+    """(SESSION_IDLE_MINUTES, SESSION_MAX_HOURS), both optional. Defaults 10 minutes, 12 hours."""
+    idle = _whole_number(process, "SESSION_IDLE_MINUTES", 10, 2, 1440)
+    max_hours = _whole_number(process, "SESSION_MAX_HOURS", 12, 1, 720)
+    if idle >= max_hours * 60:
+        _fail(process, "SESSION_IDLE_MINUTES must be shorter than SESSION_MAX_HOURS")
+    return idle, max_hours
+
+
 def load_settings() -> Settings:
     require_env(REQUIRED, "web")
     check_brevo_env("web")
@@ -140,6 +162,11 @@ def load_settings() -> Settings:
             flush=True,
         )
         raise ConfigError("SECRET_KEY too short")
+    if len(env["PIN_PEPPER"]) < 32:
+        _fail("web", "PIN_PEPPER must be at least 32 characters")
+    if env["PIN_PEPPER"] == env["SECRET_KEY"]:
+        _fail("web", "PIN_PEPPER must be different from SECRET_KEY")
+    idle_minutes, max_hours = session_limits("web")
     return Settings(
         database_url=normalise_db_url(env["DATABASE_URL"].strip()),
         secret_key=env["SECRET_KEY"],
@@ -148,6 +175,7 @@ def load_settings() -> Settings:
         base_url=env["BASE_URL"].strip().rstrip("/"),
         google_client_id=env["GOOGLE_CLIENT_ID"].strip(),
         google_client_secret=env["GOOGLE_CLIENT_SECRET"].strip(),
+        pin_pepper=env["PIN_PEPPER"],
         paystack_secret_key=env.get("PAYSTACK_SECRET_KEY", "").strip() or None,
         paystack_public_key=env.get("PAYSTACK_PUBLIC_KEY", "").strip() or None,
         redis_url=env.get("REDIS_URL", "").strip() or None,
@@ -157,4 +185,6 @@ def load_settings() -> Settings:
         brevo_api_key=env.get("BREVO_API_KEY", "").strip() or None,
         support_email=check_support_env("web"),
         fx_enabled=env_flag("FX_ENABLED", True),
+        session_idle_minutes=idle_minutes,
+        session_max_hours=max_hours,
     )

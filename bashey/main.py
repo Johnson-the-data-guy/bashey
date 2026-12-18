@@ -20,6 +20,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from . import db as dbmod
+from . import sessions as sess
 from .config import Settings, load_settings
 from .logging_setup import configure_logging, request_id_var
 from .web import ROOT, LoginRequired, render_error, router, templates
@@ -139,11 +140,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(LoginRequired)
     async def login_required(request: Request, exc: LoginRequired):
-        return RedirectResponse("/", status_code=303)
+        to = f"/?signed_out={exc.ended}" if exc.ended else "/"
+        if request.headers.get("accept", "").startswith("application/json"):
+            # Background lookups (/send/lookup, /fx/quote): the page's script follows this.
+            response = JSONResponse({"error": "signed_out", "redirect": to}, status_code=401)
+        else:
+            response = RedirectResponse(to, status_code=303)
+        if exc.ended:
+            sess.clear_cookie(response, settings)
+        return response
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):
-        if request.url.path.startswith(("/webhooks/", "/send/lookup")):
+        if request.url.path.startswith(
+            ("/webhooks/", "/send/lookup", "/session/status", "/session/ping")
+        ):
             return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
         return render_error(request, exc.status_code, str(exc.detail))
 
