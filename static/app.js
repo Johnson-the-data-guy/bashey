@@ -125,6 +125,20 @@
       fxOut.className = "mt-3 min-h-[24px] text-sm " + (tone === "bad" ? "text-red-600 dark:text-red-400" : tone === "ok" ? "font-medium" : "muted");
       fxOut.textContent = text;
     };
+    // The To list never offers the From currency. When From takes the currency To had, the two
+    // swap, so To always holds a real currency (never an empty option).
+    var fxPrevFrom = fxFrom.value;
+    var fxSyncTo = function () {
+      var from = fxFrom.value, keep = fxTo.value;
+      if (keep === from) keep = fxPrevFrom !== from ? fxPrevFrom : "";
+      var choices = Array.prototype.map.call(fxFrom.options, function (o) { return o.value; })
+        .filter(function (c) { return c !== from; });
+      if (choices.indexOf(keep) < 0) keep = choices[0];
+      fxTo.textContent = "";
+      choices.forEach(function (c) { fxTo.add(new Option(c, c, c === keep, c === keep)); });
+      fxTo.value = keep;
+      fxPrevFrom = from;
+    };
     var fxUpdate = function () {
       if (symbols[fxFrom.value]) fxSymbol.textContent = symbols[fxFrom.value];
       var picked = fxFrom.options[fxFrom.selectedIndex], avail = document.getElementById("fx-available");
@@ -147,10 +161,13 @@
           .catch(function () { if (mine === fxSeq) fxShow("", "muted"); });
       }, 250);
     };
+    fxFrom.addEventListener("input", fxSyncTo);
+    fxFrom.addEventListener("change", fxSyncTo);
     [fxFrom, fxTo, fxAmount].forEach(function (el) {
       el.addEventListener("input", fxUpdate);
       el.addEventListener("change", fxUpdate);
     });
+    fxSyncTo();  // also covers a From value the browser restored on back/forward
     fxUpdate();
   }
 

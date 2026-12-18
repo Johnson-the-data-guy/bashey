@@ -21,7 +21,8 @@
     <div>
       <label for="fx-to" class="label">To</label>
       <select id="fx-to" name="to" class="input">
-        {% for cur in currencies %}<option value="{{ cur }}" {% if cur == to %}selected{% endif %}>{{ cur }}</option>{% endfor %}
+        {# Never offers the From currency; app.js rebuilds this list when From changes. #}
+        {% for cur in currencies if cur != frm %}<option value="{{ cur }}" {% if cur == to %}selected{% endif %}>{{ cur }}</option>{% endfor %}
       </select>
     </div>
   </div>
