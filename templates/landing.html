@@ -18,6 +18,7 @@
   </p>
 </section>
 
+{% if notice %}<p class="mt-6 rounded-2xl border border-black/[0.06] bg-white/70 p-4 text-center text-sm font-medium dark:border-white/10 dark:bg-white/[0.04]" role="status" data-signed-out>{{ notice }}</p>{% endif %}
 {% if error %}<p class="error mt-6">{{ error }}</p>{% endif %}
 
 <section class="reveal card mt-8 p-6">

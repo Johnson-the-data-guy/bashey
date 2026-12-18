@@ -113,8 +113,17 @@ templates.env.filters.update(
 # --------------------------------------------------------------------------- request context
 
 
+# Never count as the user doing something, whatever the client sends: the idle dialog's status
+# check, and the sign-out it does when time runs out.
+PASSIVE_PATHS = ("/session/status", "/session/timeout")
+
+
 class LoginRequired(Exception):
-    pass
+    """Not signed in. `ended` says why a session just ended (sessions.ENDED_*), if one did."""
+
+    def __init__(self, ended: str | None = None):
+        super().__init__(ended)
+        self.ended = ended
 
 
 @dataclass
@@ -125,6 +134,7 @@ class Ctx:
     session: WebSession | None
     user: User | None
     account: Account | None
+    ended: str | None = None  # a session just ended: sessions.ENDED_IDLE / ENDED_LIMIT
 
 
 def get_db(request: Request):
@@ -133,18 +143,21 @@ def get_db(request: Request):
 
 def current(request: Request, db: Session = Depends(get_db)) -> Ctx:
     settings: Settings = request.app.state.settings
-    row = sess.load(db, settings, request.cookies.get(sess.COOKIE_NAME))
+    row, ended = sess.load(db, settings, request.cookies.get(sess.COOKIE_NAME))
+    if row is not None:
+        passive = sess.is_passive(request) or request.url.path in PASSIVE_PATHS
+        sess.touch(db, row, passive=passive)
     user = account = None
     if row is not None and row.user_id is not None:
         user = db.get(User, row.user_id)
         account = ledger.account_for_user(db, row.user_id) if user else None
     db.commit()  # end the read transaction; services open their own
-    return Ctx(request, settings, db, row, user, account)
+    return Ctx(request, settings, db, row, user, account, ended)
 
 
 def signed_in(ctx: Ctx = Depends(current)) -> Ctx:
     if ctx.user is None or ctx.account is None:
-        raise LoginRequired()
+        raise LoginRequired(ctx.ended)
     return ctx
 
 
@@ -169,6 +182,7 @@ def render(ctx: Ctx, name: str, status_code: int = 200, **context) -> Response:
         "csrf_token": ctx.session.csrf_token if ctx.session else "",
         "paystack_enabled": ctx.settings.paystack_enabled,
         "nonce": ctx.request.state.csp_nonce,
+        "session_clock": session_clock(ctx) if ctx.user else None,
         "support_href": (
             support_mailto(
                 ctx.settings.support_email, ctx.account.account_number if ctx.account else None
@@ -180,6 +194,26 @@ def render(ctx: Ctx, name: str, status_code: int = 200, **context) -> Response:
     return templates.TemplateResponse(
         ctx.request, name, {**base, **context}, status_code=status_code
     )
+
+
+def _ms(dt: datetime) -> int:
+    return int(dt.timestamp() * 1000)
+
+
+def session_clock(ctx: Ctx) -> dict | None:
+    """For the idle warning in app.js, as epoch milliseconds: when the session ends if nothing
+    more happens, its hard 12-hour end, and the server's clock (the browser's may be off)."""
+    row = ctx.session
+    ends = sess.ends_at(ctx.settings, row) if row is not None else None
+    if ends is None:
+        return None
+    return {
+        "ends_at": _ms(ends),
+        "hard_at": _ms(sess.hard_end(ctx.settings, row)),
+        "now": _ms(datetime.now(UTC)),
+        "idle_minutes": ctx.settings.session_idle_minutes,
+        "max_hours": ctx.settings.session_max_hours,
+    }
 
 
 def render_error(request: Request, status_code: int, message: str) -> Response:
@@ -205,14 +239,37 @@ def render_error(request: Request, status_code: int, message: str) -> Response:
 
 
 @router.get("/")
-def landing(ctx: Ctx = Depends(current), error: str | None = None):
+def landing(
+    ctx: Ctx = Depends(current),
+    error: str | None = None,
+    signed_out: str | None = Query(None, max_length=10),
+):
     if ctx.user is not None:
         return RedirectResponse("/home", status_code=303)
     messages = {
         "login": "Google sign-in didn't complete. Please try again.",
         "state": "That sign-in link expired. Please try again.",
     }
-    return render(ctx, "landing.html", error=messages.get(error or ""))
+    response = render(
+        ctx,
+        "landing.html",
+        error=messages.get(error or ""),
+        notice=signed_out_message(ctx.settings, signed_out or ctx.ended),
+    )
+    if ctx.ended:
+        sess.clear_cookie(response, ctx.settings)
+    return response
+
+
+def signed_out_message(settings: Settings, ended: str | None) -> str | None:
+    if ended == sess.ENDED_IDLE:
+        n = settings.session_idle_minutes
+        return f"You were signed out after {n} minutes of inactivity"
+    if ended == sess.ENDED_LIMIT:
+        h = settings.session_max_hours
+        hours = f"{h} hour{'' if h == 1 else 's'}"
+        return f"For your security, you're signed out {hours} after signing in. Sign in again."
+    return None
 
 
 # Where a flow may send the user back to (after setting a PIN or signing in again): local
@@ -236,7 +293,7 @@ def safe_next(raw: str | None) -> str | None:
 def google_login(ctx: Ctx = Depends(current), next: str | None = Query(None, max_length=300)):  # noqa: A002
     url, state, verifier = google_oauth.start(ctx.settings)
     if secrets.randbelow(20) == 0:
-        sess.purge_expired(ctx.db)  # cheap housekeeping, ~5% of logins
+        sess.purge_expired(ctx.db, ctx.settings)  # cheap housekeeping, ~5% of logins
     data = {"oauth_state": state, "pkce": verifier}
     if safe_next(next):
         data["next"] = safe_next(next)
@@ -1208,3 +1265,37 @@ def pin_forgot(
 def pin_done(ctx: Ctx = Depends(signed_in), k: str = Query("set", max_length=10)):
     titles = {"set": "PIN set", "changed": "PIN changed", "reset": "New PIN set"}
     return render(ctx, "pin_done.html", tab="home", title=titles.get(k, "PIN saved"))
+
+
+# --------------------------------------------------------------------------- session timeout
+# The warning dialog in app.js. The server row decides when a session ends; these only let the
+# page ask when that is, extend it on "Stay signed in", and sign out when the time is up.
+
+
+@router.get("/session/status")
+def session_status(ctx: Ctx = Depends(signed_in)):
+    """Passive (PASSIVE_PATHS): checking doesn't extend the session."""
+    return JSONResponse(session_clock(ctx))
+
+
+@router.post("/session/ping")
+def session_ping(ctx: Ctx = Depends(signed_in), csrf_token: str = Form("")):
+    """The dialog's "Stay signed in". Not passive, so current() has just recorded activity."""
+    check_csrf(ctx, csrf_token)
+    return JSONResponse(session_clock(ctx))
+
+
+@router.post("/session/timeout")
+def session_timeout(ctx: Ctx = Depends(current), csrf_token: str = Form("")):
+    """The dialog's time ran out with no answer: sign out now and say why."""
+    if ctx.session is None or ctx.user is None:
+        return RedirectResponse(f"/?signed_out={ctx.ended or sess.ENDED_IDLE}", status_code=303)
+    check_csrf(ctx, csrf_token)
+    hard = sess.hard_end(ctx.settings, ctx.session)
+    near_hard = hard - datetime.now(UTC) <= timedelta(seconds=90)
+    reason = sess.ENDED_LIMIT if near_hard else sess.ENDED_IDLE
+    sess.destroy(ctx.db, ctx.session)
+    log.info("session timed out", extra={"event": reason})
+    response = RedirectResponse(f"/?signed_out={reason}", status_code=303)
+    sess.clear_cookie(response, ctx.settings)
+    return response

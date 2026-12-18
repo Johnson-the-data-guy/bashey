@@ -1,4 +1,5 @@
-"""Migrations on a database that already holds data: 0003 (FX wallets), 0004 (transaction PIN).
+"""Migrations on a database that already holds data: 0003 (FX wallets), 0004 (transaction PIN),
+0005 (session idle timeout).
 
 Each test downgrades to the revision before, writes data with plain SQL (that older schema),
 upgrades to head, and checks every existing row is identical, every balance included, and that
@@ -249,3 +250,51 @@ def test_pin_migration_keeps_existing_users_working(Session, db, settings):
         assert s.scalar(text("SELECT pin_hash FROM users WHERE id = :ua"), ids).startswith(
             "scrypt$"
         )
+
+
+def test_session_migration_keeps_existing_sessions_valid(Session, db, settings):
+    """A session signed in before 0005 (no last_seen_at) still works after it."""
+    import secrets
+
+    from fastapi.testclient import TestClient
+
+    from bashey import sessions as sess
+
+    from .conftest import build_app
+
+    cfg = alembic_cfg()
+    db.close()
+    token = secrets.token_urlsafe(32)
+    command.downgrade(cfg, "0004")
+    try:
+        with Session() as s:
+            ids = seed_ngn_data(s)
+            s.execute(
+                text(
+                    "INSERT INTO sessions (id, user_id, csrf_token, data, created_at, expires_at)"
+                    " VALUES (:id, :ua, 'csrf-old', '{}', now() - interval '1 hour',"
+                    " now() + interval '6 days')"
+                ),
+                {"id": sess._hash(settings, token), "ua": ids["ua"]},
+            )
+            s.commit()
+            before = s.execute(
+                text("SELECT id, user_id, csrf_token, data, created_at, expires_at FROM sessions")
+            ).all()
+    finally:
+        command.upgrade(cfg, "head")
+
+    with Session() as s:
+        after = s.execute(
+            text("SELECT id, user_id, csrf_token, data, created_at, expires_at FROM sessions")
+        ).all()
+        assert after == before
+        assert s.scalar(text("SELECT last_seen_at FROM sessions")) is None
+    with TestClient(build_app(settings), follow_redirects=False) as client:
+        client.cookies.set(sess.COOKIE_NAME, token)
+        home = client.get("/home")
+        assert home.status_code == 200 and "Ada" in home.text
+    with Session() as s:
+        # Its first request started its idle clock; the 12-hour limit counts from created_at.
+        seen = s.scalar(text("SELECT last_seen_at FROM sessions"))
+        assert seen is not None and (datetime.now(UTC) - seen).total_seconds() < 60

@@ -40,6 +40,9 @@ html.js .reveal.in { opacity: 1; transform: none; }
 /* Bars in the spending snapshot */
 .bar { transition: width .8s cubic-bezier(.2, .8, .2, 1); }
 
+/* Idle warning dialog */
+#idle-dialog::backdrop { background: rgb(0 0 0 / .45); backdrop-filter: blur(2px); }
+
 /* Transaction sheet: slides up on phones, fades in on desktop */
 #sheet .sheet-backdrop { opacity: 0; transition: opacity .2s ease; }
 #sheet .sheet-panel { transform: translateY(24px); opacity: 0; transition: transform .25s cubic-bezier(.2, .8, .2, 1), opacity .2s ease; }
