@@ -112,3 +112,11 @@
   {% endif %}
 </section>
 {%- endmacro %}
+
+{% macro pin_input(name, label, id=None, autofocus=false) -%}
+{# 6-digit PIN: numeric keypad on phones, masked, never autofilled. #}
+<label for="{{ id or name }}" class="label">{{ label }}</label>
+<input id="{{ id or name }}" name="{{ name }}" type="password" inputmode="numeric" pattern="[0-9]{6}"
+       minlength="6" maxlength="6" autocomplete="off" required {% if autofocus %}autofocus{% endif %}
+       class="input text-center font-display text-2xl font-bold tracking-[0.6em]" placeholder="••••••">
+{%- endmacro %}

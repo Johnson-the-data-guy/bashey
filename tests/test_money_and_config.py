@@ -87,6 +87,40 @@ def test_missing_config_refuses_to_start(monkeypatch, capsys):
     assert "GOOGLE_CLIENT_SECRET" in capsys.readouterr().err
 
 
+def test_missing_pin_pepper_stops_startup(monkeypatch, capsys):
+    monkeypatch.delenv("PIN_PEPPER")
+    with pytest.raises(ConfigError):
+        load_settings()
+    assert "PIN_PEPPER" in capsys.readouterr().err
+    monkeypatch.setenv("PIN_PEPPER", "   ")
+    with pytest.raises(ConfigError):
+        load_settings()
+
+
+def test_pin_pepper_must_be_long_and_not_the_secret_key(monkeypatch, capsys):
+    monkeypatch.setenv("PIN_PEPPER", "too-short")
+    with pytest.raises(ConfigError):
+        load_settings()
+    assert "at least 32" in capsys.readouterr().err
+    import os
+
+    monkeypatch.setenv("PIN_PEPPER", os.environ["SECRET_KEY"])
+    with pytest.raises(ConfigError):
+        load_settings()
+    assert "different from SECRET_KEY" in capsys.readouterr().err
+
+
+def test_web_refuses_to_start_without_pin_pepper(monkeypatch):
+    """The real entry point: importing the app module with no PIN_PEPPER fails."""
+    import importlib
+    import sys
+
+    monkeypatch.delenv("PIN_PEPPER")
+    monkeypatch.delitem(sys.modules, "bashey.main", raising=False)
+    with pytest.raises(ConfigError):
+        importlib.import_module("bashey.main")
+
+
 def test_brevo_key_needs_mail_from(monkeypatch):
     monkeypatch.setenv("BREVO_API_KEY", "xkeysib-test")
     monkeypatch.delenv("MAIL_FROM", raising=False)

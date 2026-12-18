@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pin_input %}
+{% block title %}Change your PIN{% endblock %}
+{% block content %}
+<a href="/home" class="inline-flex items-center gap-1 text-sm muted"><i data-lucide="chevron-left" class="h-4 w-4"></i>Home</a>
+<h1 class="mt-3 text-2xl font-bold">Change your transaction PIN</h1>
+<p class="mt-1 text-sm muted">Enter your current PIN, then choose a new one.</p>
+{% if locked %}<p class="error mt-5" role="alert">{{ locked }}</p>
+{% elif error %}<p class="error mt-5" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="/pin/change" class="reveal card mt-5 space-y-5 p-5" data-once>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div>{{ pin_input("current_pin", "Current PIN", autofocus=true) }}</div>
+  <div>{{ pin_input("new_pin", "New PIN") }}</div>
+  <div>{{ pin_input("confirm_pin", "Enter the new PIN again") }}</div>
+  <button type="submit" class="btn-primary w-full" {% if locked %}disabled{% endif %}>Change PIN</button>
+</form>
+<p class="mt-5 text-center text-sm"><a href="/pin/forgot" class="font-medium text-accent">Forgot your PIN?</a></p>
+{% endblock %}

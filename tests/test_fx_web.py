@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from bashey import fx
 from bashey.models import Account, Conversion, FxRate
 
-from .conftest import needs_db
+from .conftest import TEST_PIN, needs_db
 
 pytestmark = needs_db
 RATES = {"USD": "0.0008", "GBP": "0.0005", "EUR": "0.000625"}  # ₦1,250/$, ₦2,000/£, ₦1,600/€
@@ -40,6 +40,7 @@ def review(client, csrf, frm="NGN", to="USD", amount="12,500"):
 def confirm_data(csrf, page: str) -> dict:
     return {
         "csrf_token": csrf,
+        "pin": TEST_PIN,
         **{
             k: hidden(page, k)
             for k in ("from", "to", "amount_minor", "fx_rate_id", "idempotency_key")

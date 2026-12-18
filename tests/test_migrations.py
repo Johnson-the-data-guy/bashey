@@ -1,7 +1,8 @@
-"""Migration 0003 (FX wallets) on a database that already holds NGN data.
+"""Migrations on a database that already holds data: 0003 (FX wallets), 0004 (transaction PIN).
 
-Downgrade to 0002, write NGN data with plain SQL (the 0002 schema), upgrade to head, and check
-every existing row is identical, every balance included, and that the app works on it.
+Each test downgrades to the revision before, writes data with plain SQL (that older schema),
+upgrades to head, and checks every existing row is identical, every balance included, and that
+the app works on it.
 """
 
 import os
@@ -36,7 +37,8 @@ def snapshot(db) -> dict:
         " transfer_id, funding_id, note, created_at FROM ledger_entries ORDER BY id",
         "transfers": "SELECT * FROM transfers ORDER BY id",
         "fundings": "SELECT * FROM fundings ORDER BY id",
-        "users": "SELECT * FROM users ORDER BY id",
+        "users": "SELECT id, google_sub, email, name, avatar_url, created_at FROM users"
+        " ORDER BY id",
     }
     return {name: [tuple(r) for r in db.execute(text(sql))] for name, sql in q.items()}
 
@@ -166,3 +168,84 @@ def test_upgrade_keeps_existing_ngn_data_identical(Session, db):
         assert c.to_amount == 10
         s.expire_all()
         assert ledger.account_for_user(s, ids["ua"]).balance_kobo == 70_000 - 10_000 - 12_500
+
+
+def test_pin_migration_keeps_existing_users_working(Session, db, settings):
+    """0004 only adds: existing users, accounts and alerts are untouched, nobody has a PIN yet,
+    and those users can still sign in, set a PIN and send money."""
+    from fastapi.testclient import TestClient
+
+    from bashey import sessions as sess
+
+    from .conftest import build_app
+
+    cfg = alembic_cfg()
+    db.close()
+    command.downgrade(cfg, "0003")
+    try:
+        with Session() as s:
+            ids = seed_ngn_data(s)
+            s.execute(
+                text(
+                    "INSERT INTO email_alerts (id, kind, event_id, user_id, to_email, status)"
+                    " VALUES (:id, 'signin', :ev, :ua, 'a@example.com', 'sent')"
+                ),
+                {"id": uuid.uuid4(), "ev": uuid.uuid4(), "ua": ids["ua"]},
+            )
+            s.commit()
+            before = snapshot(s)
+            alerts_before = s.execute(text("SELECT * FROM email_alerts ORDER BY id")).all()
+    finally:
+        command.upgrade(cfg, "head")
+
+    with Session() as s:
+        after = snapshot(s)
+        for name in ("accounts", "ledger", "transfers", "fundings", "users"):
+            assert after[name] == before[name], name
+        assert s.execute(text("SELECT * FROM email_alerts ORDER BY id")).all() == alerts_before
+        pin_cols = s.execute(
+            text(
+                "SELECT pin_hash, pin_set_at, pin_failed_attempts, pin_locked_until FROM users"
+                " WHERE id IN (:ua, :ub)"
+            ),
+            ids,
+        ).all()
+        assert pin_cols == [(None, None, 0, None)] * 2
+        assert s.scalar(text("SELECT count(*) FROM pin_events")) == 0
+
+        # An existing user's session still works; sending money asks for a PIN first.
+        token, row = sess.create(s, settings, user_id=ids["ua"])
+        csrf = row.csrf_token
+    app = build_app(settings)
+    with TestClient(app, follow_redirects=False) as client:
+        client.cookies.set(sess.COOKIE_NAME, token)
+        assert client.get("/home").status_code == 200
+        r = client.get("/send")
+        assert r.status_code == 303 and r.headers["location"].startswith("/pin/set")
+        r = client.post(
+            "/pin/set", data={"csrf_token": csrf, "new_pin": "246813", "confirm_pin": "246813"}
+        )
+        assert r.status_code == 303
+        sheet = client.post(
+            "/send/review", data={"csrf_token": csrf, "account": "2345678901", "amount": "100"}
+        )
+        assert sheet.status_code == 200
+        key = sheet.text.split('name="idempotency_key" value="', 1)[1].split('"', 1)[0]
+        done = client.post(
+            "/send/confirm",
+            data={
+                "csrf_token": csrf,
+                "account": "2345678901",
+                "amount_kobo": "10000",
+                "note": "",
+                "idempotency_key": key,
+                "pin": "246813",
+            },
+        )
+        assert done.status_code == 303
+    with Session() as s:
+        balances = dict(s.execute(text("SELECT id, balance_kobo FROM accounts")).all())
+        assert balances[ids["a"]] == 60_000 and balances[ids["b"]] == 40_000
+        assert s.scalar(text("SELECT pin_hash FROM users WHERE id = :ua"), ids).startswith(
+            "scrypt$"
+        )

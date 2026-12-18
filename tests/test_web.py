@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from bashey import google_oauth, paystack
 from bashey.models import EmailAlert, LoginEvent, Transfer, User
 
-from .conftest import build_app, needs_db
+from .conftest import TEST_PIN, build_app, needs_db
 
 pytestmark = needs_db
 
@@ -87,6 +87,7 @@ def test_send_flow_and_double_submit(app, db, make_user, login):
             for k in ("csrf_token", "account", "amount_kobo", "note", "idempotency_key")
         }
         assert form["amount_kobo"] == "25050"
+        form["pin"] = TEST_PIN
         first = client.post("/send/confirm", data=form)
         second = client.post("/send/confirm", data=form)  # double click / retry
         assert first.status_code == 303
@@ -131,6 +132,7 @@ def test_send_rejections_through_ui(app, make_user, login):
                 "amount_kobo": "500000",
                 "note": "",
                 "idempotency_key": "k" * 32,
+                "pin": TEST_PIN,
             },
         )
         assert r.status_code == 422 and "Insufficient balance" in r.text

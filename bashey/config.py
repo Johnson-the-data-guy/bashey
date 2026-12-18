@@ -21,6 +21,7 @@ REQUIRED = (
     "BASE_URL",
     "GOOGLE_CLIENT_ID",
     "GOOGLE_CLIENT_SECRET",
+    "PIN_PEPPER",
 )
 
 
@@ -45,6 +46,7 @@ class Settings:
     base_url: str
     google_client_id: str
     google_client_secret: str
+    pin_pepper: str  # HMAC key applied to transaction PINs before hashing (bashey/pin.py)
     paystack_secret_key: str | None
     paystack_public_key: str | None
     redis_url: str | None
@@ -140,6 +142,10 @@ def load_settings() -> Settings:
             flush=True,
         )
         raise ConfigError("SECRET_KEY too short")
+    if len(env["PIN_PEPPER"]) < 32:
+        _fail("web", "PIN_PEPPER must be at least 32 characters")
+    if env["PIN_PEPPER"] == env["SECRET_KEY"]:
+        _fail("web", "PIN_PEPPER must be different from SECRET_KEY")
     return Settings(
         database_url=normalise_db_url(env["DATABASE_URL"].strip()),
         secret_key=env["SECRET_KEY"],
@@ -148,6 +154,7 @@ def load_settings() -> Settings:
         base_url=env["BASE_URL"].strip().rstrip("/"),
         google_client_id=env["GOOGLE_CLIENT_ID"].strip(),
         google_client_secret=env["GOOGLE_CLIENT_SECRET"].strip(),
+        pin_pepper=env["PIN_PEPPER"],
         paystack_secret_key=env.get("PAYSTACK_SECRET_KEY", "").strip() or None,
         paystack_public_key=env.get("PAYSTACK_PUBLIC_KEY", "").strip() or None,
         redis_url=env.get("REDIS_URL", "").strip() or None,
